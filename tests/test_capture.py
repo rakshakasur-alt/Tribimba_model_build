@@ -166,6 +166,56 @@ def test_step_1_takes_photos_by_itself_then_asks_to_turn(tmp_path, profiles, qui
     assert st["step"] == 2 and st["turn"] == "landscape"  # step 2 wants the phone sideways
 
 
+def test_a_plain_item_gets_photos_too(tmp_path, profiles, quick_lock):
+    """A white box on a patterned cloth: the cloth places the photos. They used to be refused without a word."""
+    rng = np.random.default_rng(1)
+    plain = [np.full((40, 40, 3), 215 - 15 * i, np.uint8) for i in range(5)]
+    cloth = cv2.GaussianBlur(cv2.resize(rng.integers(20, 150, (125, 125), dtype=np.uint8), (1000, 1000)), (5, 5), 0)
+    folder = ingest.create_scan(tmp_path, "s", {})
+    sess = capture.CaptureSession(folder, "webcam", "scan")
+    sess.skip_calibration()
+    for i in range(40):
+        e, a = np.radians(25), np.radians(10 + 3 * i)
+        r, t = look_at(420 * np.array([np.cos(e) * np.sin(a), -np.cos(e) * np.cos(a), np.sin(e)]) + [0, 0, 40], np.array([0, 0, 40.0]))
+        # held upright and tilted down 25 degrees; alpha follows the walk
+        sess.process(_render(r, t, cloth, plain, rng), None, {"alpha": (10 + 3 * i) % 360, "beta": 65, "gamma": 0, "zero": 1})
+    turns = np.diff([f["heading"] for f in ingest.load_frames_meta(folder)])
+    assert len(turns) >= 9 and turns.max() <= 15, (turns, ingest.load_scan(folder).get("refused"))
+
+
+def test_the_ring_can_always_be_finished(tmp_path, profiles):
+    """However the photos fall, an empty part of the ring still takes one (5 real scans were stuck below the 32 needed)."""
+    frame = np.zeros((160, 90, 3), np.uint8)
+    for seed in range(20):
+        sess = capture.CaptureSession(ingest.create_scan(tmp_path, "s", {}), "phone", "scan")
+        for h in np.random.default_rng(seed).uniform(0, 360, 60 * 36):
+            if sess._due_heading(frame, h, 25) is not None:
+                sess.step_headings[1].append(h)
+                sess._fill(1, h, 25)
+        assert all(sess.bins[1]), seed
+        near = np.diff(sorted(sess.step_headings[1]))
+        assert near.min() >= capture.FILL_STEP and len(near) < 60  # and never a pile of photos in one place
+
+
+def test_why_a_photo_was_not_taken_is_written_down(tmp_path, profiles):
+    folder = ingest.create_scan(tmp_path, "s", {})
+    sess = capture.CaptureSession(folder, "phone", "scan")
+    for h in (3, 4, 50):  # 3 and 4: the same part of the ring, counted once
+        sess._refuse("Hold steady", h)
+    assert ingest.load_scan(folder)["refused"] == {"Hold steady": 2}
+
+
+def test_a_black_item_in_a_bright_room_is_not_too_dark():
+    import track
+
+    def message(item, room):
+        frame, guide = np.full((90, 160, 3), room, np.uint8), track.Guide()
+        frame[30:60, 60:100] = item
+        return [guide.check(frame, (60, 30, 40, 30), 1, None, 25, 0, 0.0) for _ in range(5)][-1]["message"]
+
+    assert message(20, 130).startswith("Good") and "Flash" in message(20, 50)
+
+
 def test_step_3_links_the_sides_to_the_top(tmp_path, profiles):
     """Photos from halfway up are taken too, are counted on their own, and are asked for before the step is done."""
     sess = capture.CaptureSession(ingest.create_scan(tmp_path, "s", {}), "phone", "scan")

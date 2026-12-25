@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Plain items get their photos: the app used to refuse photos with too little detail on the item and still said "Good".
+  In a test with 20 items this left 5 with a single photo and others with gaps of 50° and more.
+- The progress ring can always be finished. Before, a part of it could stay empty however often you walked around.
+- The phone and the PC say why no photo is taken, and the scan keeps count of the reasons.
+- Black items are no longer called too dark in a bright room, plain or shiny items are recognised while you walk on, and
+  step 2 accepts items that fill 55 % of the picture (it was 70 %, which refused many photos).
 - Every model is now checked against the photos and marked **Good**, **Usable** (with the problems and what to do) or
   **Failed**. Some photos are predicted from their neighbours through the finished model; where shape or camera positions
   are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model

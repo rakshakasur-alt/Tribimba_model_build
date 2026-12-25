@@ -11,11 +11,11 @@ import numpy as np
 
 PRIORITY = ["distance", "blurry", "light", "mat"]
 TEXT = {
-    "back": "Move back", "blurry": "Hold steady", "dark": "More light", "glare": "Glare: avoid direct light",
+    "back": "Move back", "blurry": "Hold steady", "dark": "Too dark: turn on a light, or tap Flash on the phone", "glare": "Glare: avoid direct light",
     "mat": "Keep the mat in view", "lower": "Lower the camera a little", "higher": "Raise the camera above the item",
 }
 LINK_FROM = 35  # step 3 takes photos from this height up (degrees above level)
-MIN_FILL = {1: 0.40, 2: 0.70, 3: 0.30}  # the item's longest side over the frame's (step 1 with the mat: 0.18, the mat measures distance)
+MIN_FILL = {1: 0.30, 2: 0.55, 3: 0.30}  # the item's longest side over the frame's (step 1 with the mat: 0.18, the mat measures distance)
 
 
 class Guide:
@@ -50,7 +50,7 @@ class Guide:
             mean = float(g.mean())
             gh, gw = g.shape
             core = g[gh // 5:gh - gh // 5, gw // 5:gw - gw // 5]  # the middle of the box: the item, not the mat around it
-            if mean < 50:
+            if mean < 50 and frame.mean() < 70:  # both: a black item in a bright room is not too dark
                 issues["light"] = TEXT["dark"]
             elif mean > 230 or (core.size and float(np.mean(core > 250)) > 0.05):  # shortcut: clipped share, not true highlight blobs
                 issues["light"] = TEXT["glare"]
@@ -135,29 +135,6 @@ def same_item(desc, gallery, min_good: int = 15) -> bool:
         if len(good) >= min_good:
             return True
     return False
-
-
-def texture_ok(frame: np.ndarray, box, prev: np.ndarray | None, prev_box) -> bool:
-    """Enough detail to match: >= 150 ORB matches with the previous keyframe inside the box (checked only when saving)."""
-    orb = cv2.ORB_create(800)
-
-    def crop(img, b):
-        x, y, w, h = (int(v) for v in b)
-        c = img[max(0, y):y + h, max(0, x):x + w]
-        c = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY) if c.ndim == 3 else c
-        s = 480 / max(c.shape) if c.size and max(c.shape) > 480 else 1
-        return cv2.resize(c, None, fx=s, fy=s) if s < 1 else c
-
-    a = crop(frame, box)
-    if a.size == 0:
-        return False
-    ka, da = orb.detectAndCompute(a, None)
-    if prev is None:
-        return len(ka) >= 150
-    kb, db = orb.detectAndCompute(crop(prev, prev_box), None)
-    if da is None or db is None:
-        return False
-    return len(cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True).match(da, db)) >= 150
 
 
 # ---------------------------------------------------------------- offline masks

@@ -30,6 +30,7 @@ STEPS = {
 # phone only: upright for the far ring (the whole item and the mat fit), sideways for the near rings (more pixels on the item)
 TURN = {"portrait": "Hold the phone upright (portrait)", "landscape": "Turn the phone sideways (landscape)"}
 MIN_HEADING_STEP = 8.0
+FILL_STEP = 4.0  # a part of the ring that is still empty takes a photo this close to its neighbours: else it could stay empty for ever
 RING_DONE = {1: 32, 2: 32, 3: 7}  # bins needed before moving on (~90%)
 TOP_FROM = 50  # degrees above level: from here up a photo counts for the top ring
 LINKS, LINK_STEP = 6, 40.0  # step 3 first takes this many photos from halfway up (track.LINK_FROM to TOP_FROM), this far apart: matching
@@ -37,6 +38,8 @@ LINKS, LINK_STEP = 6, 40.0  # step 3 first takes this many photos from halfway u
 CAL_INTERVAL = 0.5  # seconds between calibration checks (mat detection on a full frame)
 LOCK_INTERVAL = 0.25  # seconds between looks for the item in the frame while a photo is due (each look ~0.2 s of GrabCut)
 CHECK_EVERY = 1.0  # seconds between looks while no photo is due (keeps the message current at little CPU cost)
+SAME_SPOT = 25.0  # degrees walked since the item was last recognised: it is still the same one, however different a plain or shiny side looks
+SAY_WHY_AFTER = 4.0  # seconds without a photo until the screen says why
 RELOCK_ANY_AFTER = 5.0  # not seen this long: accept whatever item is in the frame again (it may show an unseen side)
 
 
@@ -59,7 +62,9 @@ class CaptureSession:
         self.links: list[float] = []  # headings of the photos from halfway up (step 3)
         self.saved: list[dict] = ingest.load_frames_meta(scan_dir) if scan_dir else []
         self.step_headings: dict[int, list[float]] = {1: [], 2: [], 3: []}
-        self.last_saved_frame, self.last_saved_box = None, None
+        self.last_saved_frame = None
+        self.last_photo = 0.0  # when the last photo was taken
+        self.refused: dict[str, set] = {}  # why photos were not taken -> the directions (step, part of the ring) they were due in
         self.heading_offset = None  # mat heading - compass, so compass headings line up with the mat when it is hidden
         self.zero = None  # which compass start the headings count from (new after the phone's page is reloaded)
         self.est_heading = 0.0  # webcam without mat: accumulated from image motion
@@ -74,6 +79,7 @@ class CaptureSession:
         self.gallery: list = []  # ORB descriptors of the item from the lock and every saved photo (recognise it again)
         self.lock_prev, self._last_lock, self.lost_since, self.frame_size = None, 0.0, None, None
         self.item = None  # last look inside the fixed frame: (box, why, features); box None = not there
+        self.seen_at = None  # heading at which the item was last recognised
         self.seen = None  # features from the last look that recognised the item (its look changes as you walk around)
         self.diag_dir, self._diag_snap = (scan_dir / "diagnostics") if diagnostics and scan_dir else None, 0.0
         if self.diag_dir:
@@ -162,10 +168,10 @@ class CaptureSession:
             return self._state(prefix + "Hold still: finding the item…", "amber", item=box)
         feats = track.item_features(frame, box)
         self.gallery, self.item, self.lost_since = [feats], (box, "", feats), None
-        self.flash_until = now + 0.3
+        self.flash_until, self.last_photo = now + 0.3, now
         return self._state("Item locked ✓ · walk slowly around it", "green", item=box)
 
-    def _look(self, frame, pose, now) -> tuple:
+    def _look(self, frame, pose, now, heading=None) -> tuple:
         """A fresh look inside the fixed frame (nothing is followed from frame to frame, so nothing drifts):
         (box, why, features) when the locked item sits there whole (why = "" when it is also big enough for a photo),
         else (None, why, None)."""
@@ -176,11 +182,12 @@ class CaptureSession:
         feats = track.item_features(frame, box)
         known = [g for g in [*self.gallery, self.seen] if g is not None]
         any_item = not known or (self.lost_since is not None and now - self.lost_since >= RELOCK_ANY_AFTER)  # may be an unseen side
-        if not (track.same_item(feats, known) or self._at_mat_centre(box, pose)):
+        near = heading is not None and self.seen_at is not None and _ang(heading, self.seen_at) < SAME_SPOT
+        if not (near or track.same_item(feats, known) or self._at_mat_centre(box, pose)):
             if not any_item:
                 return None, "This doesn't look like the same item: point at the item again", None
             self.gallery = (self.gallery + [feats])[-12:]  # accepted as a side not seen yet: recognise it from now on
-        self.seen = feats
+        self.seen, self.seen_at = feats, heading
         if max(box[2] / w, box[3] / h) < (0.18 if self.step == 1 and pose else track.MIN_FILL[self.step]):
             return box, "Move closer: the item should fill the white frame", feats
         return box, "", feats
@@ -259,7 +266,7 @@ class CaptureSession:
         heading = elevation = None
         s_heading, s_elevation = sensor_view(sensors)
         if (zero := (sensors or {}).get("zero")) != self.zero:
-            self.zero, self.heading_offset = zero, None
+            self.zero, self.heading_offset, self.seen_at = zero, None, None
         if pose:
             heading, elevation = pose["heading"], pose["elevation"]
             if s_heading is not None:
@@ -271,10 +278,11 @@ class CaptureSession:
         seen = self.item[0] if self.item and self.item[0] is not None else track.guide_rect(w, h, self.step)
         g = self.guide.check(frame, seen, self.step, pose["distance"] if pose else None, elevation, n_mat, now)
         self.state["dist_mm"] = round(pose["distance"]) if pose else None
-        save_at = self._due_heading(frame, heading, elevation) if g["ok"] else None
+        due = self._due_heading(frame, heading, elevation) if g["ok"] or heading is not None else None
+        save_at = due if g["ok"] else None
         if self.item is None or now - self._last_lock >= (LOCK_INTERVAL if save_at is not None else CHECK_EVERY):
             self._last_lock = now
-            self.item = self._look(frame, pose, now)
+            self.item = self._look(frame, pose, now, heading)
             self.lost_since = None if self.item[0] is not None else (self.lost_since or now)
             box, why, feats = self.item
             if box is not None and not why and save_at is not None:  # saved only from a frame the item was just seen in
@@ -284,9 +292,13 @@ class CaptureSession:
                 g = {**g, "message": f"Go around halfway up: {len(self.links)} of {LINKS} photos" if len(self.links) < LINKS else track.TEXT["higher"], "level": "amber"}
             elif len(self.links) < LINKS and sum(self.bins[3]) >= RING_DONE[3]:
                 g = {**g, "message": "Lower the camera halfway and go around again", "level": "amber"}
+        ring = self.bins[self.step]
+        if g["ok"] and due is None and heading is not None and self.step < 3 and not all(ring) and now - self.last_photo > SAY_WHY_AFTER:
+            g = {**g, "message": "Photos from here are done: walk on to a grey part of the ring", "level": "amber"}
         if why := self.item[1]:
             g = {**g, "message": why, "level": "red" if why.startswith("Point") else "amber"}
-        ring = self.bins[self.step]
+        if due is not None and (why or not g["ok"]):
+            self._refuse(g["message"], due)
         if sum(ring) >= RING_DONE[self.step] and (self.step != 3 or elevation is None or (self.top_shot and len(self.links) >= LINKS)):
             if self.step < 3:
                 self.step += 1
@@ -309,14 +321,23 @@ class CaptureSession:
             heading = (self.est_heading + turn) % 360
         if self.step == 3 and elevation is not None and elevation < TOP_FROM:
             return None if elevation < track.LINK_FROM or any(_ang(heading, h) < LINK_STEP for h in self.links) else heading
-        if any(_ang(heading, h) < MIN_HEADING_STEP for h in self.step_headings[self.step]):
-            return None
-        return heading
+        near = min((_ang(heading, h) for h in self.step_headings[self.step]), default=360.0)
+        ring = self.bins[self.step]
+        empty = self.step < 3 and not ring[int(heading / (360 / len(ring))) % len(ring)]
+        return heading if near >= (FILL_STEP if empty else MIN_HEADING_STEP) else None
+
+    def _refuse(self, why: str, heading: float) -> None:
+        """Keep count of why photos were not taken (in scan.json): a scan with gaps can then be explained afterwards."""
+        spot = (self.step, int(heading / 10) % 36)
+        if spot in self.refused.setdefault(why, set()):
+            return
+        self.refused[why].add(spot)
+        if self.dir:
+            meta = ingest.load_scan(self.dir)
+            meta["refused"] = {k: len(v) for k, v in self.refused.items()}
+            ingest.save_scan(self.dir, meta)
 
     def _save(self, frame, jpeg, box, heading, elevation, pose, feats) -> None:
-        if not track.texture_ok(frame, box, self.last_saved_frame, self.last_saved_box):
-            self.state["texture"] = False
-            return
         idx = len(self.saved) + 1
         name = f"{idx:04d}.jpg"
         data = jpeg if jpeg is not None else cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 95])[1].tobytes()
@@ -335,7 +356,7 @@ class CaptureSession:
             self.step_headings[self.step].append(heading)
         self._fill(self.step, heading, elevation)
         self.est_heading = heading
-        self.last_saved_frame, self.last_saved_box = frame, box
+        self.last_saved_frame, self.last_photo = frame, time.time()
         if feats is not None:
             self.gallery = (self.gallery + [feats])[-12:]
         self.flash_until = time.time() + 0.3
