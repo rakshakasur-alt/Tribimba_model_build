@@ -6,6 +6,10 @@
   **Failed**. Some photos are predicted from their neighbours through the finished model; where shape or camera positions
   are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model
   that passed. Models built before this say "Not checked" until they are built again.
+- More accurate size: every model came out about 1 voxel too thick on each side (0.3 to 1 mm), and depths were measured
+  up to half a small pixel off. The finished surface is now moved onto the measured depths. A test box of 120 x 80 mm
+  measures 1.3 % and 2.4 % too large instead of 3.4 % and 5.4 %.
+- The inside of a bowl on a plain table is no longer taken for the table, which cut the bowl's base off.
 - Reopening a scan, or reloading the phone's page, no longer ruins it: the phone's compass then counts from a new
   direction, and every photo from before was turned down (63 of 92 in a real scan). The jump is now measured from the photos.
 - An item on a surface that sags a little (a magazine on a chair) is separated from it; only flat tables were recognised.

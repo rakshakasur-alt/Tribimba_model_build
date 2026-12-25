@@ -1,5 +1,7 @@
 import cv2
 import numpy as np
+import pytest
+import trimesh
 from test_sfm import look_at
 
 import mesh
@@ -236,3 +238,38 @@ def test_the_model_ends_at_the_lowest_surface_the_photos_measured():
     occ = (rad < 20 + np.minimum(g[..., 2], 0)) & (g[..., 2] < 40)  # a cylinder with a cone under it
     m = mesh.to_mesh(occ, np.array([-30.0, -30, -25]), 1.0, flat_bottom=True, floor_z=low)
     assert abs(np.ptp(m.vertices[:, 2]) - 40) < 1.5
+
+
+def test_snap_moves_a_swollen_surface_onto_the_depths():
+    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
+    cams, depths = [], {}
+    ys, xs = np.mgrid[:240, :320]
+    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
+    for i, az in enumerate(np.linspace(0, 2 * np.pi, 16, endpoint=False)):
+        r, t = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
+        cams.append((r, t))
+        b, a = ray @ t, (ray**2).sum(-1)  # exact depth of a sphere of radius 1
+        with np.errstate(invalid="ignore"):
+            depths[i] = (((b - np.sqrt(b * b - a * (t @ t - 1))) / a).astype(np.float32), k)
+    turn = cv2.Rodrigues(np.array([0.1, 0.2, 0.0]))[0]
+    m = trimesh.creation.icosphere(subdivisions=4, radius=1 + 1.5 * v)
+    before = m.faces.copy()
+    m._cache["vertex_normals"] = -np.asarray(m.vertex_normals)  # what trimesh can still hold after to_mesh turned the faces round
+    mesh.snap(m, depths, cams, v, turn)
+    off = np.linalg.norm(m.vertices, axis=1) - 1
+    assert np.percentile(np.abs(off), 90) < 0.2 * v and off.max() < 1.6 * v, off  # only the underside, that no photo saw, stays as it was
+    assert (m.faces == before).all() and m.is_watertight
+    m = trimesh.creation.box((1, 1, 1))
+    was = m.vertices.copy()
+    mesh.snap(m, {0: (np.full((240, 320), np.nan, np.float32), k)}, cams, v, np.eye(3))
+    assert (m.vertices == was).all()  # nothing measured: nothing moves
+
+
+def test_a_shrunk_photo_keeps_its_points_in_place():
+    k = np.array([[1000.0, 0, 640], [0, 1000, 480], [0, 0, 1]])
+    img = np.zeros((960, 1280), np.float32)
+    img[400:408, 800:808] = 255  # its centre: (803.5, 403.5)
+    small = cv2.resize(img, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    ys, xs = np.nonzero(small)
+    ray = np.linalg.inv(k) @ [803.5, 403.5, 1]
+    assert mesh.scaled_k(k, 0.25) @ ray == pytest.approx([xs.mean(), ys.mean(), 1])

@@ -59,13 +59,22 @@ def test_wrong_models_are_never_good(shots, wrong):
         assert v["status"] == quality.FAILED, v
 
 
+def test_a_model_you_can_see_through_is_failed(shots):
+    """Everything that is left matches the photos: only the missing part gives it away (a bowl built without its base)."""
+    v, f, cams, get_image, masks = shots
+    sides = np.abs(trimesh.Trimesh(v, f, process=False).face_normals[:, 1]) < 0.5
+    fit = quality.photo_fit(v, f[sides], cams, get_image, masks)
+    assert fit["hole"] > 0.15 and quality.photo_fit(v, f, cams, get_image, masks)["hole"] < 0.02
+    assert "hole" in " ".join(quality.verdict({**fit, "fit": 0.9, "worst": 0.9, "outline": 0.95}, 24, 24, 24)["problems"])
+
+
 def test_a_plain_item_is_not_called_good(shots):
     v = check(shots, get_image=lambda i: (np.full((960, 1280, 3), 200, np.uint8), K))
     assert v["fit"] is None and v["status"] == quality.USABLE and "too plain" in v["problems"][0]
 
 
 def test_verdict_counts_photos_and_cut_outs():
-    fit = {"fit": 0.9, "worst": 0.85, "outline": 0.96, "checked": 0.8, "tested": 12}
+    fit = {"fit": 0.9, "worst": 0.85, "outline": 0.96, "checked": 0.8, "tested": 12, "hole": 0.01}
     assert quality.verdict(fit, 60, 62, 60)["status"] == quality.GOOD
     few = quality.verdict(fit, 29, 92, 17)
     assert few["status"] == quality.FAILED and "29 of 92" in few["problems"][0]

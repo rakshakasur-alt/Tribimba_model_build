@@ -41,6 +41,12 @@ def project(pts: np.ndarray, r: np.ndarray, t: np.ndarray, k: np.ndarray) -> tup
     return uv, z
 
 
+def scaled_k(k: np.ndarray, s: float) -> np.ndarray:
+    """K for a photo resized by s. Pixel centres sit at whole numbers, so x -> (x + 0.5) s - 0.5: with x -> x s alone,
+    everything measured in the small photo is up to half of its pixels off."""
+    return np.array([[s, 0, (s - 1) / 2], [0, s, (s - 1) / 2], [0, 0, 1]]) @ k
+
+
 # ---------------------------------------------------------------- which points are the item
 
 
@@ -345,7 +351,7 @@ def depth_maps(images, cams, ks, masks, occ, origin, v, long_side: int, n_planes
 
     s = {i: long_side / max(images[i].shape[:2]) for i in views}
     gray = {i: cv2.resize(cv2.cvtColor(images[i], cv2.COLOR_BGR2GRAY), None, fx=s[i], fy=s[i], interpolation=cv2.INTER_AREA).astype(np.float32) for i in views}
-    kd = {i: np.diag([s[i], s[i], 1.0]) @ ks[i] for i in views}
+    kd = {i: scaled_k(ks[i], s[i]) for i in views}
     surf = origin + (np.argwhere(occ & ~binary_erosion(occ)) + 0.5) * v
     ones = {g.shape: np.ones(g.shape, np.float32) for g in gray.values()}
     box = lambda a: cv2.boxFilter(a, -1, (win, win))
@@ -738,6 +744,55 @@ def to_mesh(occ: np.ndarray, origin: np.ndarray, v: float, flat_bottom: bool, ma
     if m.volume < 0:  # fix_normals can turn a mesh that isn't quite closed inside out; then no photo colours it
         m.invert()
     return m
+
+
+def snap(m, depths: dict, cams, v: float, turn: np.ndarray, floor_z: float | None = None) -> None:
+    """Move the finished surface onto the measured depths. fuse() lets the outlines pull it outwards to keep thin walls closed
+    (about 1 voxel, on every side of every item); here only the points move, so no hole can open. Each point goes by the
+    median over the photos that see it, evened out with its neighbours, which also carry it over spots without a depth."""
+    import trimesh
+    from scipy import sparse
+
+    verts, n = np.array(m.vertices), len(m.vertices)
+    normals = trimesh.Trimesh(verts, m.faces, process=False).vertex_normals  # m may still hold those from before to_mesh turned its faces
+    gaps = np.full((len(depths), n), np.nan, np.float32)
+    for row, (i, (d, k)) in zip(gaps, depths.items()):
+        r, t = cams[i][0] @ turn.T, cams[i][1]
+        uv, z = project(verts, r, t, k)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            facing = (normals * (verts + r.T @ t)).sum(1) / z  # < 0: towards the camera
+        u, w = np.nan_to_num(np.floor(uv + 0.5), nan=-1, posinf=-1, neginf=-1).astype(int).T
+        ok = np.flatnonzero((z > 0) & (facing < -0.35) & (u >= 0) & (w >= 0) & (u < d.shape[1]) & (w < d.shape[0]))
+        gap = (d[w[ok], u[ok]] - z[ok]) * facing[ok]
+        near = np.abs(gap) < 4 * v  # farther: something in front of it was measured (NaN, no depth, compares False)
+        row[ok[near]] = gap[near]
+    known = np.isfinite(gaps).sum(0) >= 3
+    if not known.any():
+        return
+    weight, move = known + 1e-3, np.zeros((n, 3))
+    move[known] = np.nanmedian(gaps[:, known], axis=0)[:, None] * normals[known]
+    move *= weight[:, None]
+    a, b = np.vstack([m.edges_unique, m.edges_unique[:, ::-1], np.repeat(np.arange(n)[:, None], 2, 1)]).T
+    around = sparse.csr_matrix((np.ones(len(a)), (a, b)), (n, n))
+    for _ in range(20):
+        move, weight = around @ move, around @ weight
+        top = weight.max()
+        move, weight = move / top, weight / top
+    move /= np.maximum(weight, 1e-300)[:, None]
+    # the two sides of a thin wall may come closer, down to 1 voxel, but never cross
+    dist, other = cKDTree(verts).query(verts, k=32, distance_upper_bound=5 * v)
+    found = np.isfinite(dist)
+    other[~found] = 0
+    behind = np.einsum("nkd,nd->nk", verts[other] - verts[:, None], -normals)
+    behind[~found | (np.einsum("nkd,nd->nk", normals[other], normals) > -0.5) | (behind < 0.7 * dist)] = np.inf
+    room = np.clip((behind.min(1) - v) / 2, 0, 2 * v)
+    out_by = (move * normals).sum(1)
+    move += normals * (np.clip(out_by, -room, 2 * v) - out_by)[:, None]
+    if floor_z is not None:  # the flat bottom follows the sides but stays at its height
+        above = verts[:, 2] - (floor_z + 0.5 * v)
+        move[:, 2] = np.where(above < 0, 0, np.maximum(move[:, 2], -above))
+    out = verts + move
+    m.vertices = out
 
 
 # ---------------------------------------------------------------- colour

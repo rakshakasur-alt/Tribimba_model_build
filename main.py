@@ -56,8 +56,8 @@ log = logging.getLogger("main")
 import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
-ALGO = 15  # bump when a stage changes its results, so old caches are rebuilt
-MESH_ALGO = 6  # bump when only steps 6-7 change: steps 1-5 stay cached
+ALGO = 16  # bump when a stage changes its results, so old caches are rebuilt
+MESH_ALGO = 8  # bump when only steps 6-7 change: steps 1-5 stay cached
 
 
 def _tty(a) -> bool:
@@ -805,6 +805,8 @@ def build(folder: Path, a) -> dict:
             on_floor = has_mat or bool(floor_tol)
             turn, floor_z = mesh.stand(depths, cams) if depths and not on_floor else (np.eye(3), 0.0)
             mm = mesh.to_mesh(occ, origin, voxel, flat_bottom=on_floor or bool(depths), max_faces=P["max_faces"], floor_z=floor_z, turn=turn)
+            if depths:
+                mesh.snap(mm, depths, cams, voxel, turn, floor_z)
             verts, faces = np.asarray(mm.vertices), np.asarray(mm.faces)
             s, shift = 1.0, np.zeros(3)
             if not has_mat:  # centre on the item with its lowest point at 0
@@ -840,9 +842,7 @@ def build(folder: Path, a) -> dict:
             img, _, _ = ingest.load_full(folder, scan, names[i])
             if img is None:
                 return None, None
-            k = ks[i].copy()
-            k[:2] /= sizes[i][0] / img.shape[1]  # refined K at build size -> full size
-            return img, k
+            return img, mesh.scaled_k(ks[i], img.shape[1] / sizes[i][0])  # refined K at build size -> full size
 
         # is it any good? Before painting, so a bad one never replaces an earlier model that is
         prog.update(0, "checking the shape")
@@ -899,8 +899,7 @@ def build(folder: Path, a) -> dict:
         cam_list = []
         for i in range(n_img):
             if cams[i] is not None:
-                kf = ks[i].copy()
-                kf[:2] /= to_build[i]  # K for the full-size photo
+                kf = mesh.scaled_k(ks[i], 1 / to_build[i])  # K for the full-size photo
                 cam_list.append({"file": names[i], "R": cams[i][0].round(6), "t": cams[i][1].round(4), "K": kf.round(3),
                                  "center": (-cams[i][0].T @ cams[i][1]).round(3)})
         atomic_write_json(cache / "cameras.json", cam_list)  # shortcut: no-mat scans keep model units here even with a known size

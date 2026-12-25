@@ -38,6 +38,20 @@ def test_a_sagging_surface_is_the_floor_but_a_lid_is_not():
     assert sfm.floor_frame(np.vstack([lid, sides])) is None
 
 
+def test_the_bottom_inside_a_bowl_is_not_the_floor():
+    """On a plain table no point lies outside the bowl: taking its own bottom for the table cut the base off."""
+    rng = np.random.default_rng(0)
+    a, h = rng.uniform(0, 2 * np.pi, 3000), rng.uniform(0, 0.9, 3000)
+    wall = np.column_stack([(0.7 + 0.35 * h) * np.cos(a), (0.7 + 0.35 * h) * np.sin(a), h])
+    r, a = 0.7 * np.sqrt(rng.random(1200)), rng.uniform(0, 2 * np.pi, 1200)
+    bottom = np.column_stack([r * np.cos(a), r * np.sin(a), rng.normal(0, 0.003, 1200)])
+    assert sfm.floor_frame(np.vstack([wall, bottom])) is None
+    r = np.sqrt(rng.uniform(0.7**2, 2.5**2, 1200))  # the same bowl on a patterned table
+    table = np.column_stack([r * np.cos(a), r * np.sin(a), rng.normal(-0.05, 0.003, 1200)])
+    out = sfm.floor_frame(np.vstack([wall, bottom[:200], table]))
+    assert out is not None and abs(np.median((table @ out[0].T + out[1])[:, 2])) < 0.02
+
+
 def test_known_size_scales_and_unscales():
     model = {"verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "uv_verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "scaled": False}
     rep = {"scale": {"source": "none"}, "voxel": 0.01, "warnings": [main.NO_SIZE]}
@@ -110,8 +124,8 @@ def test_a_failed_build_never_replaces_a_good_model(scan, monkeypatch, capsys):
     args = ["build", str(scan), "--quality", "draft", "--power", "full", "--formats", "ply", "--force"]
     model, report = scan / "cache" / "model.npz", scan / "out" / "report.json"
     good, was = read_json(report), model.read_bytes()
-    assert good["verdict"]["status"] != "failed", good["verdict"]
-    monkeypatch.setattr("quality.photo_fit", lambda *a, **k: {"fit": 0.1, "worst": 0.05, "outline": 0.5, "checked": 0.8, "tested": 12})
+    assert good["verdict"]["status"] == "good", good["verdict"]
+    monkeypatch.setattr("quality.photo_fit", lambda *a, **k: {"fit": 0.1, "worst": 0.05, "outline": 0.5, "checked": 0.8, "tested": 12, "hole": 0.0})
     other = ["--params", '{"texture": 512}']
     assert main.main(args + other) == 0
     rep = read_json(report)

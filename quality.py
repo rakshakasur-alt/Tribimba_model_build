@@ -19,6 +19,7 @@ SAME = 0.6  # match (-1..1) from which two photos show the same thing
 # (failed below, good from), set with tests/score_scans.py: good builds against bad ones and models damaged on purpose
 FIT = (0.4, 0.7)
 OUTLINE = (0.75, 0.9)
+CLOSED = (0.85, 0.94)  # 1 - hole
 
 
 def _surface(verts, faces, n: int = 400_000) -> np.ndarray:
@@ -35,6 +36,7 @@ def _surface(verts, faces, n: int = 400_000) -> np.ndarray:
 def _depth(pts, r, t, k, w: int, h: int) -> np.ndarray:
     """Distance to the model per pixel, inf where the photo looks past it."""
     uv, z = mesh.project(pts, r, t, k)
+    uv += 0.5  # pixel centres sit at whole numbers
     ok = (z > 0) & (uv[:, 0] >= 0) & (uv[:, 1] >= 0) & (uv[:, 0] < w) & (uv[:, 1] < h)
     buf = np.full((h, w), np.inf, np.float32)
     np.minimum.at(buf, (uv[ok, 1].astype(int), uv[ok, 0].astype(int)), z[ok].astype(np.float32))
@@ -60,7 +62,8 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
     """cams: [(R, t) or None] per photo; get_image(i) -> (picture, K); masks: cut-outs (any size) or None per photo.
     Over TEST_PHOTOS spread around the item: "fit" = share of the item's surface that looks the same from the neighbouring photos
     (median photo), "worst" = that of the 20 % worst photos, "outline" = overlap of the model's outline with the cut-outs,
-    "checked" = share of the surface with enough detail to compare. None = could not be measured."""
+    "checked" = share of the surface with enough detail to compare, "hole" = share of the item where the photos look straight through
+    the model. None = could not be measured."""
     placed = [i for i, c in enumerate(cams) if c is not None]
     pts = _surface(np.asarray(verts, float), np.asarray(faces))
     centre = (pts.max(0) + pts.min(0)) / 2
@@ -88,7 +91,7 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
                 return None
             s = min(1.0, SIDE / (hi - lo).max())
             small = cv2.resize(cv2.cvtColor(img[lo[1]:hi[1], lo[0]:hi[0]], cv2.COLOR_BGR2GRAY), None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-            to_small = np.array([[s, 0, -s * lo[0]], [0, s, -s * lo[1]], [0, 0, 1.0]])
+            to_small = mesh.scaled_k(np.array([[1, 0, -lo[0]], [0, 1, -lo[1]], [0, 0, 1.0]]), s)
             if mask is not None:
                 full = np.diag([*(size / mask.shape[1::-1]), 1.0])
                 mask = cv2.warpAffine(mask, (to_small @ full)[:2], small.shape[::-1], flags=cv2.INTER_NEAREST) > 0
@@ -96,7 +99,7 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
             cache[i] = small, k, _depth(pts, *cams[i], k, *small.shape[::-1]), mask
         return cache[i]
 
-    fit, checked, outline = [], [], []
+    fit, checked, outline, hole = [], [], [], []
     for i in placed[:: max(1, round(len(placed) / TEST_PHOTOS))]:
         if view(i) is None:
             if get_image(i)[0] is not None:
@@ -108,7 +111,7 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
         if len(xs) < 200:
             fit.append(0.0), checked.append(0.0)
             continue
-        x = np.column_stack([xs + 0.5, ys + 0.5, np.ones(len(xs))]) @ np.linalg.inv(k).T * dep[ys, xs, None]
+        x = np.column_stack([xs, ys, np.ones(len(xs))]) @ np.linalg.inv(k).T * dep[ys, xs, None]
         world = (x - cams[i][1]) @ cams[i][0]
         angle = {j: float(np.degrees(np.arccos(np.clip(dirs[i] @ dirs[j], -1, 1)))) for j in placed if j != i}
         total, count = np.zeros((h, w)), np.zeros((h, w))
@@ -117,11 +120,11 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
                 continue
             other, kj, dj, _ = view(j)
             uv, z = mesh.project(world, *cams[j], kj)
-            u, v = np.floor(uv).astype(int).T
+            u, v = np.floor(uv + 0.5).astype(int).T
             ok = (z > 0) & (u >= 0) & (v >= 0) & (u < other.shape[1]) & (v < other.shape[0])
             ok[ok] = z[ok] <= 1.02 * dj[v[ok], u[ok]]  # not hidden there
             mx, my, seen = np.full((h, w), -1, np.float32), np.full((h, w), -1, np.float32), np.zeros((h, w), bool)
-            mx[ys, xs], my[ys, xs], seen[ys, xs] = uv[:, 0] - 0.5, uv[:, 1] - 0.5, ok
+            mx[ys, xs], my[ys, xs], seen[ys, xs] = uv[:, 0], uv[:, 1], ok
             z = _match(img, cv2.remap(other, mx, my, cv2.INTER_LINEAR), seen)
             total += np.nan_to_num(z)  # all of them, not the best one: photos with the same mistake agree with each other
             count += np.isfinite(z)
@@ -132,8 +135,11 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
         if mask is not None:
             shown = np.isfinite(dep)
             outline.append((mask & shown).sum() / max((mask | shown).sum(), 1))
+            inside = cv2.erode(mask.astype(np.uint8), np.ones((17, 17), np.uint8), borderValue=1) > 0  # well inside the item, not at its edge
+            hole.append((inside & ~shown).sum() / max(mask.sum(), 1))
     mid = lambda v, q=50: round(float(np.percentile(v, q)), 3) if v else None  # noqa: E731
-    return {"fit": mid(fit), "worst": mid(fit, 20), "outline": mid(outline), "checked": mid(checked), "tested": len(fit)}
+    return {"fit": mid(fit), "worst": mid(fit, 20), "outline": mid(outline), "checked": mid(checked), "tested": len(fit),
+            "hole": round(float(np.sort(hole)[-2]), 3) if len(hole) > 1 else None}  # the 2nd worst photo: one bad cut-out is no hole
 
 
 def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = None) -> dict:
@@ -153,6 +159,8 @@ def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = N
           "Keep both still, dust shiny parts with washable matte spray or powder if that is safe, and scan again.")
     judge(fit["outline"], *OUTLINE, "The model's outline differs from the photos: a part is missing, or some background was built with it. Scan again with "
           "more photos from low and high up, and nothing else touching the item.")
+    judge(None if fit["hole"] is None else 1 - fit["hole"], *CLOSED, "The model has a hole where the photos show the item. Scan again with more photos "
+          "that look into that place, for example from above.")
     if fit["fit"] is not None and not bad and not weak and fit["worst"] < FIT[0]:
         weak.append("One side of the model does not match the photos. Turn the model to find it, then scan that side again.")
     if gap:

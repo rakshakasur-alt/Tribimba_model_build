@@ -713,8 +713,14 @@ def _level_plane(p: np.ndarray, tol: float, min_share: float, max_below: float) 
     c = q.mean(axis=0)
     n = np.linalg.svd(q - c, full_matrices=False)[2][2]  # the 3x3 part only: the full U would be (points x points)
     n = n if n[2] > 0 else -n
-    if np.mean((p - c) @ n < -tol) > max_below:
+    height = (p - c) @ n
+    if np.mean(height < -tol) > max_below:
         return None
+    above = p[height > tol] @ (np.eye(3) - np.outer(n, n))
+    if len(above) >= 50:  # a table reaches out from under the item; a level patch inside it is its own (the bottom of a bowl)
+        out = lambda x: np.median(np.linalg.norm(x - np.median(above, axis=0), axis=1))  # noqa: E731
+        if out(q @ (np.eye(3) - np.outer(n, n))) < out(above):
+            return None
     x = np.array([1.0, 0, 0]) - n * n[0]  # keep X close to the old X
     x /= np.linalg.norm(x)
     r = np.stack([x, np.cross(n, x), n])
