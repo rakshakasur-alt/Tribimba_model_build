@@ -1,0 +1,66 @@
+# Changelog
+
+## Unreleased
+
+- Reopening a scan, or reloading the phone's page, no longer ruins it: the phone's compass then counts from a new
+  direction, and every photo from before was turned down (63 of 92 in a real scan). The jump is now measured from the photos.
+- An item on a surface that sags a little (a magazine on a chair) is separated from it; only flat tables were recognised.
+- The points and cameras preview stands on the grid instead of hanging below it (scans without the mat), with smaller
+  points and new camera markers: small pyramids that point where each photo was taken.
+- Light buttons in the 3D view: Studio, Even and Side, and a brightness control.
+- Flash button on the phone page (off by default, shown when the phone's browser can switch its light).
+- Camera solving uses exact derivatives and no longer stops before it has finished: about 4x faster, and more accurate.
+- Faster builds that need far less memory (three real scans: Normal in about half the time, with about a third less memory
+  at the peak or better): each photo is opened once for painting, the texture is unwrapped in pieces, depths are merged
+  without temporary copies, cut-outs start from the outline already known, the maths library no longer reserves memory
+  for every processor thread, and photos, matches and outlines are let go as soon as no later step needs them.
+- Smoother, closed surfaces: measured depths are smoothed together, so noise, printed text and the steps between photos no
+  longer show as bumps, and thin walls such as a bowl's no longer have dozens of small holes, at most one or two (they can come out ~1 mm thicker).
+- Without the mat, the model is stood upright: its walls, rim and base show which way is up (it used to lean a few degrees,
+  which also made its height, and so its size, wrong).
+- Straight-sided items line up with the grid, so a box is measured along its sides, not across its corners.
+- A plain lid or side is no longer sliced off where few points were matched.
+- Cleaner textures: no dark specks along edges, lettering at High is no longer broken up by spots wrongly taken for
+  hidden, and the colour no longer jumps from photo to photo on small bumps.
+- A build that runs out of memory says so in plain words.
+- Cleaner cut-outs: every photo is cut out alone, then twice more with the rough shape that the photos agree on, so a bag
+  or door behind the item no longer ends up in the model. An outline that still doesn't fit the others is left out.
+- Far fewer lost photos: matching no longer drops good photo pairs because of an OpenCV fault, a photo at the edge of a
+  gap can be placed from fewer points if all its matches agree, photos from above get a second matching attempt, and
+  photos that were turned down early are tried again. Every placed photo is checked against the phone's sensors.
+- Without the mat, the model ends flat at the lowest surface the photos saw. Before, a cone under the item counted as
+  height, so a typed height made the item too narrow. **Models built before this can have a wrong width and depth:
+  build them again.**
+- Existing scans are rebuilt from scratch once, because the results change.
+- Capture step 3 also takes 6 photos from halfway up, which link the photos from the side to the ones from above.
+- Fixed: the "Real size" button crashed when it was clicked.
+- Window laid out like Meshroom: Projects | Images | 3D view, with the build, its stages and the size/warnings in a
+  strip underneath. The 3D view follows a build live: points and cameras after step 4, the shape after step 6,
+  the textured model after step 7. The Images panel marks photos the build could not use.
+- No more holes from the flat bottom: the shape is cut at the floor before meshing instead of squashing the part below
+  onto it (that folded the bottom into broken edges). Finer meshes: 30k / 80k / 160k triangles (Draft / Normal / High).
+- Each step keeps its result for the last 3 settings combinations, so switching Quality (or a step setting) back
+  reuses the finished steps instead of starting again. Step 1 shows "cached" too.
+- `out/` holds only the ticked formats and `report.json`: a build removes older exports of unticked formats there
+  (re-export any time) and keeps `sparse.ply`, `cameras.json` and `shape.obj` in `cache/`.
+- Blender round trip: ✎ → Edit the shape in Blender copies the shape to `out/shape.obj` only when asked, so a build
+  never overwrites an edit; File → Import → Edited shape from Blender… textures it.
+- Set the real size on any built model (height, longest side, width or depth), also over the mat's size; Clear goes back.
+- View → Dark mode; warnings are readable in dark mode.
+
+## 1.0.0 — first release (unreleased)
+
+- Guided 3-step capture from a phone (QR pairing, browser page, main rear camera only) or a webcam, with live
+  guidance: item lost, cut off, distance, centre, speed, sharpness, light, texture, keep the mat in view.
+- Import photos, a folder or a video; drag and drop; HEIC via the HEIC add-on.
+- Printable ChArUco scale mat (single sheet or numbered tiles) for real size, floor and front direction.
+- Camera calibration with the same mat.
+- Own reconstruction engine: incremental structure from motion with bundle adjustment, outline carving refined by
+  photo-consistency, flat coloured bottom, vertex colours and a baked photo texture.
+- Export PLY, GLB, OBJ, STL, 3MF, and USDZ (add-on); re-export without rebuilding; Export to any folder.
+- Step by step: run the build up to any step, change each step's settings (key + Advanced), edit the masks or the
+  shape (Blender round trip via out/shape.obj) and texture the edited shape; Reset to defaults; Clear cache.
+- Desktop app: 3D preview, size panel, build progress with cancel/resume, power modes, CPU/RAM status bar,
+  PC check, add-ons, settings, verified updates, problem reports without photos.
+- Optional graphics-card help ("Use graphics card (GPU)" / `--gpu`, GPU add-on via OpenCL) for shape refining and
+  painting, with automatic fallback to the processor. Faster carving for everyone (plane sweep, ~40x).

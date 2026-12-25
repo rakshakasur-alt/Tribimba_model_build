@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+tests/.appdata/
+graphify-out/
+build/
+dist/
+installer/Output/
+*.spec.bak
+mat_*.pdf
+# scans and outputs never belong in the repository (they are the user's photos)
+scans/
+Photogrammetry Scans/
+*.glb
+*.ply
+*.usdz
+*.3mf
+*.stl

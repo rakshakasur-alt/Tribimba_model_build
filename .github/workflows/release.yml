@@ -1,0 +1,82 @@
+# Tag vX.Y.Z -> signed Windows installer + checksums.txt on a GitHub release.
+# Signing: SignPath Foundation (free for open source). Set repository variables SIGNPATH_ORGANIZATION_ID and
+# SIGNPATH_PROJECT_SLUG, and the secret SIGNPATH_API_TOKEN. The certificate never touches this repository.
+# Without them the release is built unsigned (and the in-app updater refuses it, by design).
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller>=6.10,<7"
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Build app folder
+        run: pyinstaller --noconfirm photogrammetry.spec
+
+      - name: Upload app for signing
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        id: app_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned
+          path: dist/Photogrammetry
+      - name: Sign app (SignPath)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app_artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/Photogrammetry
+
+      - name: Build installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=${{ steps.v.outputs.version }} installer\setup.iss'
+
+      - name: Upload installer for signing
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        id: inst_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-unsigned
+          path: installer/Output/PhotogrammetrySetup-${{ steps.v.outputs.version }}.exe
+      - name: Sign installer (SignPath)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.inst_artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: installer/Output
+
+      - name: Checksums
+        shell: bash
+        run: cd installer/Output && sha256sum PhotogrammetrySetup-*.exe > checksums.txt && cat checksums.txt
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" installer/Output/PhotogrammetrySetup-*.exe installer/Output/checksums.txt --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md

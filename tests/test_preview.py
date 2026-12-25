@@ -1,0 +1,75 @@
+"""The points-and-cameras preview (after step 4), the viewer's lights and the size button."""
+
+import io
+import os
+
+import numpy as np
+import pytest
+import trimesh
+from test_sfm import look_at
+
+import main
+
+K = np.array([[1000.0, 0, 640], [0, 1000.0, 360], [0, 0, 1]])
+
+
+def _scene():
+    """An item 2 units wide hanging 3 below the first camera, strays far away, 8 cameras around it (as without the mat)."""
+    rng = np.random.default_rng(0)
+    lo, hi = np.array([4.0, -1, -4]), np.array([6.0, 1, -3])
+    pts = np.vstack([rng.uniform(lo, hi, (500, 3)), [[5, 0, -60], [90, 0, -3]]])
+    cams = [look_at((lo + hi) / 2 + [4 * np.cos(a), 4 * np.sin(a), 2], (lo + hi) / 2) for a in np.linspace(0, 6, 8)]
+    return pts, [*cams, None], (lo, hi)
+
+
+def test_preview_stands_on_the_grid_with_small_markers_that_face_the_item():
+    pts, cams, region = _scene()
+    data = main.sparse_glb(pts, cams, [K] * 9, [(1280, 720)] * 9, region, main.preview_offset(region))
+    m = trimesh.load(io.BytesIO(data), file_type="glb", force="mesh", process=False)
+    v = np.asarray(m.vertices) * 1000 @ np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0.0]]).T  # back to Z up
+    item, pyramids = v[: 4 * 500].reshape(-1, 4, 3), v[4 * 500:].reshape(-1, 9, 3)
+    assert len(pyramids) == 8  # the strays and the photo that was not placed are left out
+    assert abs(item[..., 2].min()) < 0.03 and np.abs(item.mean((0, 1))[:2]).max() < 0.1  # on the grid, over its centre
+    assert np.ptp(item, axis=1).max() < 0.012 * 2  # ~1 % of the item, whatever the strays do
+    for p in pyramids:
+        tip, face = p[0], p[5:].mean(0)
+        assert (face - tip) @ ([0, 0, 0.5] - tip) > 0.99 * np.linalg.norm(face - tip) * np.linalg.norm([0, 0, 0.5] - tip)
+        assert np.linalg.norm(p[5] - p[6]) / np.linalg.norm(p[6] - p[7]) == pytest.approx(1280 / 720, rel=1e-3)  # the picture's shape
+    solid = trimesh.Trimesh(*[a for a in (v[4 * 500:4 * 500 + 9], np.asarray(m.faces)[4 * 500:4 * 500 + 6] - 4 * 500)])
+    assert solid.is_watertight and solid.volume > 0  # faces look outwards: none is hidden by the viewer
+
+
+@pytest.fixture
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_real_size_button_opens_the_dialog(qapp, monkeypatch):
+    import app
+
+    asked = []
+    monkeypatch.setattr(app.MainWindow, "enter_known", lambda self, intro="": asked.append(intro))
+    w = app.MainWindow()
+    w.known_btn.setEnabled(True)
+    w.known_btn.click()  # Qt passes "checked" (a bool) along with every click
+    assert asked == [""]
+    w.deleteLater()
+
+
+def test_viewer_loads_with_no_more_lights_than_qt_draws(qapp):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtQuickWidgets import QQuickWidget
+
+    import app
+
+    w = QQuickWidget()
+    w.setSource(QUrl.fromLocalFile(str(app.HERE / "viewer.qml")))
+    assert not w.errors(), [e.toString() for e in w.errors()]
+    assert (app.HERE / "viewer.qml").read_text("utf-8").count(" DirectionalLight {") == 4  # Qt leaves out any more than that
+    root = w.rootObject()
+    for i in range(3):
+        root.setProperty("lighting", i)
+        assert root.property("ambient") > 0

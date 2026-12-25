@@ -1,0 +1,105 @@
+"""No mat: the table is found as the floor, and one ruler measurement gives the real size (instantly, no rebuild)."""
+
+import cv2
+import numpy as np
+import pytest
+import trimesh
+from test_pipeline import BOX, F, K, W, _render, _texture
+from test_sfm import look_at
+
+import ingest
+import main
+import sfm
+from util import read_json
+
+
+def test_floor_is_found_under_a_tilted_scene():
+    rng = np.random.default_rng(0)
+    table = np.column_stack([rng.uniform(-3, 3, 3000), rng.uniform(-3, 3, 3000), rng.normal(0, 0.003, 3000)])
+    item = rng.uniform([-0.5, -0.4, 0.05], [0.5, 0.4, 1.0], (800, 3))
+    tilt = cv2.Rodrigues(np.array([0.15, -0.1, 0.0]))[0]  # up_frame is only roughly level
+    pts = np.vstack([table, item]) @ tilt.T + [0.3, -0.2, 2.0]
+    r, t, tol = sfm.floor_frame(pts)
+    out = pts @ r.T + t
+    assert np.abs(out[:3000, 2]).max() < 0.02 and out[3000:, 2].min() > 0.03 and tol > 0
+    assert sfm.floor_frame(item) is None  # plain table: no floor points, no floor
+
+
+def test_a_sagging_surface_is_the_floor_but_a_lid_is_not():
+    rng = np.random.default_rng(0)
+    xy = rng.uniform(-1.5, 1.5, (3000, 2))
+    sag = np.column_stack([xy, 0.05 * xy[:, 0] ** 2])  # a magazine on a chair: its sides stand 0.11 higher
+    item = rng.uniform([-0.4, -0.4, 0.1], [0.4, 0.4, 1.2], (2500, 3))
+    out = sfm.floor_frame(np.vstack([sag, item]))
+    assert out is not None and out[0][2, 2] > 0.99
+    assert np.median((item @ out[0].T + out[1])[:, 2]) > 0.5
+    lid = np.column_stack([rng.uniform(-1, 1, (900, 2)), 1 + rng.normal(0, 0.012, 900)])
+    sides = rng.uniform([-1, -1, 0], [1, 1, 0.9], (3000, 3))
+    assert sfm.floor_frame(np.vstack([lid, sides])) is None
+
+
+def test_known_size_scales_and_unscales():
+    model = {"verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "uv_verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "scaled": False}
+    rep = {"scale": {"source": "none"}, "voxel": 0.01, "warnings": [main.NO_SIZE]}
+    m = main.apply_known(model, rep, main.parse_known("height=10cm"))
+    assert rep["size"] == {"width": 400.0, "depth": 200.0, "height": 100.0, "unit": "mm"} and rep["detail_mm"] == 2.0
+    assert rep["scale"] == {"source": "known", "known": "height=100mm"} and main.NO_SIZE not in rep["warnings"] and m["scaled"]
+    main.apply_known(model, rep, main.parse_known("longest=200mm"))
+    assert rep["size"]["width"] == 200.0
+    main.apply_known(model, rep, None)  # built again without a measurement: back to model units
+    assert rep["size"]["unit"] == "units" and rep["scale"] == {"source": "none"} and main.NO_SIZE in rep["warnings"]
+    mat = {"scale": {"source": "mat", "rms_mm": 0.3}, "voxel": 0.5, "warnings": []}  # a typed size also resizes a mat scan...
+    m = main.apply_known(model, mat, ("height", 5.0))
+    assert m["verts"][1, 2] == 5.0 and mat["scale"]["source"] == "known" and mat["size"]["unit"] == "mm" and not mat["warnings"]
+    assert main.apply_known(model, mat, None) is not m  # ...and clearing it gives the mat's size back
+    assert mat["scale"] == {"source": "mat", "rms_mm": 0.3} and mat["size"]["height"] == 0.5 and mat["detail_mm"] == 0.5
+
+
+@pytest.fixture(scope="module")
+def scan(tmp_path_factory):
+    """Like a phone capture without the mat: a patterned tablecloth, the tracker's box and the compass heading per photo."""
+    rng = np.random.default_rng(1)
+    cloth = cv2.GaussianBlur(cv2.resize(rng.integers(40, 220, (125, 125), dtype=np.uint8), (1000, 1000), interpolation=cv2.INTER_CUBIC), (5, 5), 0)
+    textures = [_texture(rng) for _ in range(5)]
+    folder = ingest.create_scan(tmp_path_factory.mktemp("scans"), "cup", {"type": "phone"})
+    w, d, h = BOX
+    corners = np.array([[x, y, z] for x in (-w / 2, w / 2) for y in (-d / 2, d / 2) for z in (0, h)])
+    target, frames = np.array([0, 0, 40.0]), []
+    for step, (dist, elev, n) in enumerate([(650, 20, 16), (420, 30, 10), (380, 62, 6)], 1):
+        for az in np.linspace(0, 360, n, endpoint=False) + 7 * elev:
+            e, a = np.radians(elev), np.radians(az)
+            r, t = look_at(target + dist * np.array([np.cos(e) * np.sin(a), -np.cos(e) * np.cos(a), np.sin(e)]), target)
+            pc = corners @ r.T + t
+            uv = pc[:, :2] / pc[:, 2:] * F + K[:2, 2]
+            name = f"{len(frames) + 1:04d}.jpg"
+            cv2.imwrite(str(folder / "frames" / name), _render(r, t, cloth, textures, rng), [cv2.IMWRITE_JPEG_QUALITY, 92])
+            frames.append({"file": name, "source": "phone", "order": len(frames), "step": step, "heading": float(az % 360),
+                           "elevation": float(elev), "box": [*uv.min(0).tolist(), *(uv.max(0) - uv.min(0)).tolist()]})
+    ingest.save_frames_meta(folder, frames)
+    meta = ingest.load_scan(folder)
+    meta["camera"]["focal35"] = F / W * 36
+    ingest.save_scan(folder, meta)
+    return folder
+
+
+def test_build_without_mat_then_one_measurement(scan, tmp_path):
+    args = ["build", str(scan), "--quality", "draft", "--power", "full", "--formats", "ply", "--force"]
+    assert main.main(args + ["--known", "height=100mm"]) == 0
+    rep = read_json(scan / "out" / "report.json")
+    assert rep["scale"]["source"] == "known" and rep["scale"].get("floor_tol"), rep["scale"]  # the table was found
+    assert rep["size"]["height"] == 100.0, rep["size"]
+    # without the mat the item's turn about Z is arbitrary (here ~14°), so measure its footprint in its own frame
+    v = trimesh.load(scan / "out" / "cup.ply" if (scan / "out" / "cup.ply").exists() else scan / "out" / "model.ply", process=False).vertices
+    width, depth = sorted(cv2.minAreaRect(v[:, :2].astype(np.float32))[1], reverse=True)
+    assert abs(width - BOX[0]) / BOX[0] < 0.06 and abs(depth - BOX[1]) / BOX[1] < 0.08, (width, depth)  # measured about +2 / +3 %
+
+    assert main.main(args + ["--known", "longest=240mm"]) == 0  # a new measurement: cached, only rescaled
+    rep = read_json(scan / "out" / "report.json")
+    assert rep["total_s"] < 30 and abs(rep["size"]["width"] - 240) < 0.1
+    assert main.main(["export", str(scan), "--formats", "ply", "--to", str(tmp_path)]) == 0
+    v = trimesh.load(tmp_path / "cup.ply", process=False).vertices
+    assert abs(np.ptp(v[:, 0]) - 240) < 0.5  # re-export keeps the measured size
+
+    assert main.main(args) == 0  # no measurement: model units and the warning again
+    rep = read_json(scan / "out" / "report.json")
+    assert rep["size"]["unit"] == "units" and main.NO_SIZE in rep["warnings"]
