@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every model is now checked against the photos and marked **Good**, **Usable** (with the problems and what to do) or
+  **Failed**. Some photos are predicted from their neighbours through the finished model; where shape or camera positions
+  are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model
+  that passed. Models built before this say "Not checked" until they are built again.
 - Reopening a scan, or reloading the phone's page, no longer ruins it: the phone's compass then counts from a new
   direction, and every photo from before was turned down (63 of 92 in a real scan). The jump is now measured from the photos.
 - An item on a surface that sags a little (a magazine on a chair) is separated from it; only flat tables were recognised.

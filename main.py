@@ -525,6 +525,7 @@ def build(folder: Path, a) -> dict:
     import ingest
     import mat
     import mesh
+    import quality
     import sfm
 
     t_start = time.perf_counter()
@@ -563,11 +564,15 @@ def build(folder: Path, a) -> dict:
     kmodel = _key(k=kmesh, tex=tex_size, **({"shape": shape_sha} if shape_sha else {}))
     model_path = cache / "model.npz"
     report_path = out_dir / "report.json"
-    model = None
+    model, before = None, None  # before: the report of an earlier model, made with other settings or photos, that passed the check
     if model_path.exists() and report_path.exists():
         try:
             m = export.load_model(model_path)
-            model = m if m.get("key") == kmodel else None
+            old = read_json(report_path, {})
+            if m.get("key") != kmodel:
+                before = old if (old.get("verdict") or {}).get("status") != quality.FAILED else None  # one without a verdict is kept too
+            elif "verdict" in old:  # built before there was a check: go through step 7 again
+                model = m
         except Exception:
             model = None
 
@@ -592,6 +597,7 @@ def build(folder: Path, a) -> dict:
 
     if model is not None and until == 8:  # nothing changed since the last build: just export again
         report = read_json(report_path, {})
+        report.pop("rejected_build", None)
         for n in range(1, 8):
             times[STAGES[n - 1]] = "cached"
     else:
@@ -818,6 +824,7 @@ def build(folder: Path, a) -> dict:
         if until == 6:
             return stopped(6)
         has_outline = [m is not None for m in masks]
+        outlines = masks
         images = masks = occ = depths = None  # the texture is painted from the full-size photos, loaded one at a time
         t_sim = s * np.asarray(shift)  # X' = s Q X + t  ->  R' = R Q^T, T' = s T - R' t (projection ignores the overall scale)
         cams = [(c[0] @ turn.T, s * c[1] - c[0] @ turn.T @ t_sim) if c is not None else None for c in cams]
@@ -837,6 +844,28 @@ def build(folder: Path, a) -> dict:
             k[:2] /= sizes[i][0] / img.shape[1]  # refined K at build size -> full size
             return img, k
 
+        # is it any good? Before painting, so a bad one never replaces an earlier model that is
+        prog.update(0, "checking the shape")
+        n_used = sum(c is not None for c in cams)
+        verdict = quality.verdict(quality.photo_fit(verts, faces, cams, get_image, outlines), n_used, n_img,
+                                  sum(c is not None and o for c, o in zip(cams, has_outline)), mesh.coverage_warning(cams, (verts.max(0) + verts.min(0)) / 2))
+        if edited and verdict["status"] == quality.FAILED:  # the user's own shape may differ from the photos on purpose
+            verdict["status"] = quality.USABLE
+        outlines = None
+        prog.update(0, "")
+        log.info("check: %s", json.dumps(verdict))
+        if verdict["status"] == quality.FAILED and before is not None:
+            before["rejected_build"] = {"date": time.strftime("%Y-%m-%d %H:%M"), "quality": a.quality, **verdict}
+            atomic_write_json(report_path, before)
+            if (cache / "preview.glb").exists():
+                (cache / "preview.glb").touch()  # the app shows the newest preview: the kept model again, not the failed shape
+            finish(7, t0)
+            prog.done()
+            prog.event(event="done", report=before, files=[], preview=str(cache / "preview.glb"))
+            if not a.progress_json:
+                print("\nThe new model failed the check, so your earlier model was kept.", *verdict["problems"], sep="\n- ")
+            return before
+
         if model is not None:  # --until on a scan whose texture is already up to date
             finish(7, t0, True)
         else:
@@ -853,13 +882,9 @@ def build(folder: Path, a) -> dict:
         unit = "mm" if scale_source != "none" else "units"
         if scale_source == "none":
             warnings.append(NO_SIZE)
-        cov = mesh.coverage_warning(cams, (verts.max(0) + verts.min(0)) / 2)
-        if cov:
-            warnings.append(cov)
         rejected = list(scan.get("rejected", []))
         rejected += [{"source": names[i], "reason": "could not be placed (item lost or too little overlap)"} for i in range(n_img) if cams[i] is None]
         rejected += [{"source": names[i], "reason": "item outline not found, or it does not fit the others"} for i in range(n_img) if cams[i] is not None and not has_outline[i]]
-        n_used = sum(1 for i in range(n_img) if cams[i] is not None)
         report = {
             "app_version": __version__, "scan": folder.name, "date": time.strftime("%Y-%m-%d %H:%M"),
             "quality": a.quality, "power": a.power, "gpu": gpu.used if a.gpu and not gpu.problem else None,
@@ -868,7 +893,7 @@ def build(folder: Path, a) -> dict:
             "scale": {"source": scale_source, **align_info}, "voxel": float(voxel),
             "photos": {"used": n_used, "total": len(fmeta) + len(scan.get("rejected", [])), "rejected": rejected},
             "calibrated": bool(fr["calibrated"]), "reprojection_px": round(rms, 2),
-            "triangles": int(len(faces)), "texture": tex_size, "warnings": warnings, "edited_shape": edited,
+            "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "warnings": warnings, "edited_shape": edited,
             "params": {k: v for k, v in P.items() if v != params.default(k, a.quality)},
         }
         cam_list = []
@@ -918,7 +943,9 @@ def build(folder: Path, a) -> dict:
     prog.event(event="done", report=report, files=[str(p) for p in written], preview=str(cache / "preview.glb"))
     if not a.progress_json:
         sz = report.get("size", {})
-        print(f"\nDone in {_fmt_time(total)} ({a.quality}, {a.power})")
+        check = report["verdict"]
+        print(f"\n{'The model FAILED the check' if check['status'] == quality.FAILED else 'Done'} in {_fmt_time(total)} ({a.quality}, {a.power})")
+        print("Check:  " + "\n        ".join([check["status"].capitalize(), *check["problems"]]))
         print(f"Model:  {report.get('triangles', 0):,} triangles · texture {report.get('texture')}² → " + " · ".join(p.name for p in written))
         print(f"        in {target}")
         print(f"Size:   W {sz.get('width')} · D {sz.get('depth')} · H {sz.get('height')} {sz.get('unit')}   (scale from {report.get('scale', {}).get('source')})")

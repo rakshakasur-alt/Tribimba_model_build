@@ -146,6 +146,35 @@ def titled(title: str, w: QWidget) -> QWidget:
 # ---------------------------------------------------------------- background work
 
 
+VERDICTS = {  # report["verdict"]["status"] -> in the scan list, above the size, its colour (readable on light and dark)
+    "good": ("✓ Good", "✓ Good: matches the photos", "#2e9e4f"),
+    "usable": ("! Usable", "! Usable, with the problems below", "#c98500"),
+    "failed": ("✗ Failed", "✗ Failed: this model is not right", "#e0483e"),
+    None: ("Built", "Not checked: build it again to check it", "#888888"),  # built before the check existed
+}
+
+
+def problems(rep: dict) -> list[str]:
+    """What the check found, first in the latest build if that one was thrown away."""
+    return (rep.get("rejected_build") or rep.get("verdict") or {}).get("problems", [])
+
+
+def verdict_html(rep: dict) -> str:
+    _, text, colour = VERDICTS[(rep.get("verdict") or {}).get("status")]
+    kept = f"<br>The build of {rep['rejected_build']['date']} failed, so this earlier model was kept." if rep.get("rejected_build") else ""
+    return f"<b style='color:{colour}'>{text}</b>{kept}<br><br>"
+
+
+def outcome(rep: dict) -> tuple[str, bool]:
+    """After a build: the line to show, and whether it went wrong."""
+    if rep.get("rejected_build"):
+        return "The new model failed the check. Your earlier model was kept.", True
+    status = (rep.get("verdict") or {}).get("status")
+    if status == "failed":
+        return "The model failed the check.", True
+    return ("Done, with problems to look at" if status == "usable" else "Done"), False
+
+
 class Job(QObject):
     """One child process running main.py with --progress-json. Emits each JSON line."""
 
@@ -1517,7 +1546,7 @@ class MainWindow(QMainWindow):
             return f"{p.name}\nBuilding {self.build_pct}%"
         rep = read_json(p / "out" / "report.json")
         if rep and (p / "cache" / "model.npz").exists():
-            return f"{p.name}\nBuilt · {int(rep.get('total_s', 0) // 60)} min"
+            return f"{p.name}\n{VERDICTS[(rep.get('verdict') or {}).get('status')][0]} · {int(rep.get('total_s', 0) // 60)} min"
         n = len(read_json(p / "frames.json", []) or [])
         return f"{p.name}\n{n} photos · not built"
 
@@ -1585,13 +1614,13 @@ class MainWindow(QMainWindow):
         sz, ph, sc = rep.get("size", {}), rep.get("photos", {}), rep.get("scale", {})
         u = sz.get("unit", "mm")
         self.info.setText(
-            f"<h3>{p.name}</h3><b>Size</b><br>W {sz.get('width')} {u}<br>D {sz.get('depth')} {u}<br>H {sz.get('height')} {u}<br>"
+            f"<h3>{p.name}</h3>{verdict_html(rep)}<b>Size</b><br>W {sz.get('width')} {u}<br>D {sz.get('depth')} {u}<br>H {sz.get('height')} {u}<br>"
             f"Detail ~{rep.get('detail_mm')} mm<br>Scale: {sc.get('source')}<br><br>"
             f"<a href='photos'>Photos {ph.get('used')}/{ph.get('total')}</a><br>"
             f"<span title='under 1 px is good'>Accuracy {rep.get('reprojection_px')} px</span><br>"
             f"{rep.get('triangles', 0):,} triangles · texture {rep.get('texture')}²<br>Built {rep.get('date', '')} ({rep.get('quality')})"
             + (f"<br>With the graphics card ({rep['gpu']})" if rep.get("gpu") else ""))
-        warns = rep.get("warnings", [])
+        warns = problems(rep) + rep.get("warnings", [])
         self.warn_box.setText("<br>".join(f"⚠ {w}" for w in warns))
         self.warn_box.setVisible(bool(warns))
         self.known_btn.setVisible(True)  # with or without the mat: a typed size resizes the model
@@ -1894,6 +1923,7 @@ class MainWindow(QMainWindow):
     def _build_done(self, code, err):
         p, job = self.building, self.build_job
         self.build_job, self.building = None, None
+        rep = read_json(p / "out" / "report.json", {}) or {}
         self.stages.done(code == 0, job.cancelled, self.stopped_at)
         self.setWindowTitle(APP_NAME)
         self.progress.setValue(100 if code == 0 else 0)
@@ -1901,16 +1931,19 @@ class MainWindow(QMainWindow):
         if code == 0 and self.stopped_at:
             self.stage_lbl.setText(f"Stopped after step {self.stopped_at} · ▶ a later step to go on")
         elif code == 0:
-            self.stage_lbl.setText("Done")
+            head, bad = outcome(rep)
+            self.stage_lbl.setText(head)
             if self.tray:
-                self.tray.showMessage(APP_NAME, f"{p.name} is built.", QSystemTrayIcon.MessageIcon.Information, 5000)
+                self.tray.showMessage(APP_NAME, f"{p.name}: {head}", QSystemTrayIcon.MessageIcon.Warning if bad else QSystemTrayIcon.MessageIcon.Information, 5000)
         elif job.cancelled:
             self.stage_lbl.setText("Stopped · finished stages kept")
         else:
             self.stage_lbl.setText("Build failed")
             QMessageBox.warning(self, APP_NAME, err or "The build failed. Details are in the scan's build.log.")
         self.refresh_scans(p)
-        if code == 0 and not self.stopped_at and p == self.current and (read_json(p / "out" / "report.json", {}) or {}).get("scale", {}).get("source") == "none":
+        if code == 0 and not self.stopped_at and outcome(rep)[1]:
+            QMessageBox.warning(self, APP_NAME, outcome(rep)[0] + "\n\n" + "\n\n".join(problems(rep)))
+        elif code == 0 and not self.stopped_at and p == self.current and rep.get("scale", {}).get("source") == "none":
             self.enter_known(intro="No mat was used, so the model has the right shape but not its real size.\n")
         if self.pending_update:
             self._show_update_banner(self.pending_update)

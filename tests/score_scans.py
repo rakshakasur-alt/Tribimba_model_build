@@ -86,7 +86,7 @@ def main() -> None:
         if rep.exists():
             r = json.loads(rep.read_text("utf-8"))
             row |= {"photos": f"{r['photos']['used']}/{r['photos']['total']}", "outlines": len(list((dst / "masks").glob("*.png"))), "size": r["size"],
-                    "error_px": r["reprojection_px"], "triangles": r["triangles"], "times": r["times_s"]}
+                    "verdict": r.get("verdict"), "error_px": r["reprojection_px"], "triangles": r["triangles"], "times": r["times_s"]}
         if a.refs and (a.refs / src.name).is_dir():
             row["cutout"] = outline_score(dst / "masks", a.refs / src.name)
         print(json.dumps(row), flush=True)

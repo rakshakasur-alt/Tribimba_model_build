@@ -103,3 +103,24 @@ def test_build_without_mat_then_one_measurement(scan, tmp_path):
     assert main.main(args) == 0  # no measurement: model units and the warning again
     rep = read_json(scan / "out" / "report.json")
     assert rep["size"]["unit"] == "units" and main.NO_SIZE in rep["warnings"]
+
+
+def test_a_failed_build_never_replaces_a_good_model(scan, monkeypatch, capsys):
+    """Continues from the test above: the scan holds a finished model."""
+    args = ["build", str(scan), "--quality", "draft", "--power", "full", "--formats", "ply", "--force"]
+    model, report = scan / "cache" / "model.npz", scan / "out" / "report.json"
+    good, was = read_json(report), model.read_bytes()
+    assert good["verdict"]["status"] != "failed", good["verdict"]
+    monkeypatch.setattr("quality.photo_fit", lambda *a, **k: {"fit": 0.1, "worst": 0.05, "outline": 0.5, "checked": 0.8, "tested": 12})
+    other = ["--params", '{"texture": 512}']
+    assert main.main(args + other) == 0
+    rep = read_json(report)
+    assert "earlier model was kept" in capsys.readouterr().out
+    assert model.read_bytes() == was and rep["verdict"] == good["verdict"] and rep["texture"] == good["texture"]
+    assert rep["rejected_build"]["status"] == "failed" and rep["rejected_build"]["problems"]
+
+    assert main.main(args) == 0  # the old settings again: the good model, and no more talk of the failed one
+    assert "rejected_build" not in read_json(report)
+    model.unlink()  # nothing to lose: the failed model is kept so it can be looked at, and named as failed
+    assert main.main(args + other) == 0
+    assert read_json(report)["verdict"]["status"] == "failed" and "FAILED the check" in capsys.readouterr().out

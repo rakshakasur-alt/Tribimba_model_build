@@ -73,3 +73,20 @@ def test_viewer_loads_with_no_more_lights_than_qt_draws(qapp):
     for i in range(3):
         root.setProperty("lighting", i)
         assert root.property("ambient") > 0
+
+
+def test_the_app_never_calls_a_failed_model_done(qapp, tmp_path):
+    import app
+
+    bad = {"status": "failed", "problems": ["Only 29 of 92 photos could be lined up."], "date": "2026-12-25 12:03"}
+    assert app.outcome({"verdict": {"status": "good"}}) == ("Done", False)
+    assert app.outcome({"verdict": bad})[1] and "Done" not in app.outcome({"verdict": bad})[0]
+    kept = {"verdict": {"status": "good", "problems": []}, "rejected_build": bad}
+    assert app.outcome(kept)[1] and "kept" in app.outcome(kept)[0] and app.problems(kept) == bad["problems"]
+    assert "12:03" in app.verdict_html(kept)
+    w = app.MainWindow()
+    w.show_info(tmp_path, {"verdict": bad, "warnings": ["No size"]})
+    assert "Failed" in w.info.text() and "29 of 92" in w.warn_box.text() and "No size" in w.warn_box.text()
+    w.show_info(tmp_path, {"size": {}})  # built before there was a check
+    assert "Not checked" in w.info.text()
+    w.deleteLater()
