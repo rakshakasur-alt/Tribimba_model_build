@@ -6,6 +6,10 @@
   **Failed**. Some photos are predicted from their neighbours through the finished model; where shape or camera positions
   are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model
   that passed. Models built before this say "Not checked" until they are built again.
+- The item is cut out of its background by a small AI model that ships with the app and runs on your PC (no internet, no
+  photos sent anywhere): on the graphics card when there is one, else on the processor. It is told where the item is by the
+  solved cameras, and photos that disagree with the others are asked again. In a real scan of a pen holder on a magazine,
+  26 of 91 outlines used to be thrown away; now none. The old colour method is the backup (Step settings, "Cutting out").
 - More accurate size: every model came out about 1 voxel too thick on each side (0.3 to 1 mm), and depths were measured
   up to half a small pixel off. The finished surface is now moved onto the measured depths. A test box of 120 x 80 mm
   measures 1.3 % and 2.4 % too large instead of 3.4 % and 5.4 %.

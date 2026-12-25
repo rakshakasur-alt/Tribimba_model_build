@@ -56,7 +56,7 @@ log = logging.getLogger("main")
 import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
-ALGO = 16  # bump when a stage changes its results, so old caches are rebuilt
+ALGO = 17  # bump when a stage changes its results, so old caches are rebuilt
 MESH_ALGO = 8  # bump when only steps 6-7 change: steps 1-5 stay cached
 
 
@@ -520,6 +520,7 @@ def build(folder: Path, a) -> dict:
     import cv2
     import numpy as np
 
+    import cutout
     import export
     import gpu
     import ingest
@@ -759,19 +760,21 @@ def build(folder: Path, a) -> dict:
             if any(has[i] and masks[i] is None for i in range(n_img)):
                 masks = None
             else:
-                lo, hi = z["lo"], z["hi"]
+                lo, hi, cut_by = z["lo"], z["hi"], str(z["by"])
                 finish(5, t0, True)
         if masks is None:
             obj_pts, lo, hi = find_region()
-            masks, lo, hi = mesh.make_masks(images, cams, ks, lo, hi, obj_pts, prog, square_mm=a.square_mm if has_mat else None, floor=bool(floor_tol),
-                                            boxes=boxes, box_pad=P["box_pad"])
+            masks, lo, hi, cut_by = cutout.best(
+                P["cutout"], lambda: mesh.make_masks(images, cams, ks, lo, hi, obj_pts, prog, square_mm=a.square_mm if has_mat else None,
+                                                     floor=bool(floor_tol), boxes=boxes, box_pad=P["box_pad"]),
+                images, cams, ks, points, obj_pts, has_mat or bool(floor_tol), boxes, prog)
             mask_dir.mkdir(exist_ok=True)
             for old in mask_dir.glob("*.png"):
                 old.unlink()
             for i, m in enumerate(masks):
                 if m is not None:
                     atomic_write_bytes(mask_dir / f"{Path(names[i]).stem}.png", cv2.imencode(".png", m)[1].tobytes())
-            _cache_save(cache / "masks.npz", kstep(5), has=np.array([m is not None for m in masks]), lo=lo, hi=hi, png=np.array(_masks_hash(mask_dir)))
+            _cache_save(cache / "masks.npz", kstep(5), has=np.array([m is not None for m in masks]), lo=lo, hi=hi, png=np.array(_masks_hash(mask_dir)), by=np.array(cut_by))
             finish(5, t0)
         if until == 5:
             return stopped(5)
@@ -893,7 +896,7 @@ def build(folder: Path, a) -> dict:
             "scale": {"source": scale_source, **align_info}, "voxel": float(voxel),
             "photos": {"used": n_used, "total": len(fmeta) + len(scan.get("rejected", [])), "rejected": rejected},
             "calibrated": bool(fr["calibrated"]), "reprojection_px": round(rms, 2),
-            "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "warnings": warnings, "edited_shape": edited,
+            "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "cutout": cut_by, "warnings": warnings, "edited_shape": edited,
             "params": {k: v for k, v in P.items() if v != params.default(k, a.quality)},
         }
         cam_list = []

@@ -20,6 +20,11 @@ qrcode                 BSD
 cryptography           Apache-2.0 OR BSD-3-Clause
 psutil                 BSD-3-Clause
 lxml                   BSD-3-Clause
+ONNX Runtime           MIT (with Microsoft's DirectML library, redistributed under its own licence, included in the package)
+flatbuffers, protobuf  Apache-2.0, BSD-3-Clause
+SAM 2.1 tiny (model)   Apache-2.0, copyright Meta Platforms, Inc.; converted to ONNX by the onnx-community project,
+                       files unchanged: https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX
+                       licence text: https://www.apache.org/licenses/LICENSE-2.0
 networkx               BSD-3-Clause
 imageio, tifffile, lazy-loader, packaging, cffi, pycparser   BSD / MIT / Apache-2.0 (see each package)
 

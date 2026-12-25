@@ -9,9 +9,10 @@ hidden = ["main", "lxml.etree", "skimage.measure", "scipy.optimize", "scipy.spar
 a = Analysis(
     ["app.py"],
     pathex=["."],
-    datas=[("viewer.qml", "."), ("phone.html", "."), ("README.md", "."), ("LICENSE", "."), ("THIRD_PARTY_NOTICES.txt", ".")],
+    datas=[("viewer.qml", "."), ("phone.html", "."), ("README.md", "."), ("LICENSE", "."), ("THIRD_PARTY_NOTICES.txt", "."),
+           ("models/*.onnx*", "models")],  # python cutout.py downloads them first
     hiddenimports=hidden,
-    excludes=["tkinter", "pytest", "ruff", "usd", "pxr", "pillow_heif", "pyopencl", "pytools", "matplotlib", "IPython",
+    excludes=["tkinter", "pytest", "ruff", "usd", "pxr", "pillow_heif", "pyopencl", "pytools", "matplotlib", "IPython", "sympy", "mpmath",
               "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick", "PySide6.Qt3DCore",
               "PySide6.Qt3DRender", "PySide6.QtMultimedia", "PySide6.QtPdf", "PySide6.QtCharts", "PySide6.QtDataVisualization",
               "PySide6.QtBluetooth", "PySide6.QtSensors", "PySide6.QtSerialPort", "PySide6.QtLocation", "PySide6.QtPositioning"],

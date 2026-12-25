@@ -18,7 +18,8 @@ SIDE = 320  # px, long side of the item where it is compared (whatever its size 
 SAME = 0.6  # match (-1..1) from which two photos show the same thing
 # (failed below, good from), set with tests/score_scans.py: good builds against bad ones and models damaged on purpose
 FIT = (0.4, 0.7)
-OUTLINE = (0.75, 0.9)
+NOTHING_FITS = 0.2
+OUTLINE = (0.75, 0.87)
 CLOSED = (0.85, 0.94)  # 1 - hole
 
 
@@ -155,12 +156,18 @@ def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = N
           "put it on the mat or on something with a pattern.")
     judge(outlines / max(used, 1), 0.5, 0.7, f"The item could be cut out of its background in only {outlines} of {used} photos. Use a plain background in a "
           "colour different from the item, in even light.")
-    judge(fit["fit"], *FIT, "The model does not match the photos well. That happens with shiny or see-through parts, or when the item or the light moved. "
-          "Keep both still, dust shiny parts with washable matte spray or powder if that is safe, and scan again.")
     judge(fit["outline"], *OUTLINE, "The model's outline differs from the photos: a part is missing, or some background was built with it. Scan again with "
           "more photos from low and high up, and nothing else touching the item.")
     judge(None if fit["hole"] is None else 1 - fit["hole"], *CLOSED, "The model has a hole where the photos show the item. Scan again with more photos "
           "that look into that place, for example from above.")
+    if fit["fit"] is not None and fit["fit"] < FIT[1]:
+        # through a wire mesh or glass the photos never match, however right the shape: alone it only fails a model when nearly nothing fits
+        if fit["fit"] < NOTHING_FITS or (fit["fit"] < FIT[0] and (bad or fit["outline"] is None or fit["outline"] < 0.85)):
+            bad.append("The model does not match the photos. That happens when the item or the light moved, or with shiny or see-through parts. "
+                       "Keep both still, dust shiny parts with washable matte spray or powder if that is safe, and scan again.")
+        else:
+            weak.append("Parts of the model do not match the photos. That is normal where you can see through the item, such as a wire mesh, "
+                        "or where it shines: the model is solid there, with the picture painted on. Compare it with the real item.")
     if fit["fit"] is not None and not bad and not weak and fit["worst"] < FIT[0]:
         weak.append("One side of the model does not match the photos. Turn the model to find it, then scan that side again.")
     if gap:

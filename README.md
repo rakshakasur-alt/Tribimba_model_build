@@ -28,6 +28,7 @@ check that the publisher name is right, then choose *More info → Run anyway*.
 python -m venv .venv
 .venv\Scripts\activate            (Linux: source .venv/bin/activate)
 pip install -r requirements.txt
+python cutout.py    # downloads the cut-out model (155 MB) once
 python main.py check
 python app.py
 ```

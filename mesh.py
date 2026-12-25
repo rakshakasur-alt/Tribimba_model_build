@@ -175,6 +175,12 @@ def make_masks(images, cams, ks, lo, hi, obj_pts, progress=None, square_mm: floa
         if rough is None:
             return masks, lo, hi
         masks = cut(rough, start)
+    return keep_agreeing(masks, rough, cams, ks, *wide)
+
+
+def keep_agreeing(masks, rough: dict, cams, ks, lo, hi) -> tuple[list[np.ndarray | None], np.ndarray, np.ndarray]:
+    """Leave out the outlines that don't fit the shape most of them agree on; (masks, lo, hi) with the region that shape fills."""
+    wide = lo, hi
     for i, m in rough.items():
         fit = ((masks[i] > 0) & (m > 0)).sum() / max(((masks[i] > 0) | (m > 0)).sum(), 1)
         if fit < MIN_FIT:

@@ -22,6 +22,12 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pip install "pyinstaller>=6.10,<7"
+          python cutout.py
+      - name: Tests (a release never goes out with a failing one)
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m ruff check .
+          python -m pytest -q
       - name: Version
         id: v
         shell: bash

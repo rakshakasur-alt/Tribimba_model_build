@@ -82,4 +82,8 @@ def test_verdict_counts_photos_and_cut_outs():
     assert quality.verdict(fit, 60, 62, 25)["status"] == quality.FAILED  # mostly without a cut-out
     gap = quality.verdict(fit, 60, 62, 60, "Few photos of the back side. Rescan that side for a sharper result.")
     assert gap["status"] == quality.USABLE and len(gap["problems"]) == 1
+    mesh_cup = {**fit, "fit": 0.3, "worst": 0.25}  # a wire mesh: only the picture disagrees
+    assert quality.verdict(mesh_cup, 60, 62, 60)["status"] == quality.USABLE
+    assert quality.verdict({**mesh_cup, "outline": 0.8}, 60, 62, 60)["status"] == quality.FAILED
+    assert quality.verdict({**mesh_cup, "fit": 0.15}, 60, 62, 60)["status"] == quality.FAILED
     assert quality.verdict({**fit, "worst": 0.2}, 60, 62, 60)["status"] == quality.USABLE
