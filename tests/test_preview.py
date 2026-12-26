@@ -90,3 +90,65 @@ def test_the_app_never_calls_a_failed_model_done(qapp, tmp_path):
     w.show_info(tmp_path, {"size": {}})  # built before there was a check
     assert "Not checked" in w.info.text()
     w.deleteLater()
+
+
+def test_the_photo_check_finds_what_only_more_photos_can_fix():
+    names, around = [f"{i:04d}.jpg" for i in range(36)], [10.0 * i for i in range(36)]
+    meta = [{"elevation": 25}] * 36
+    assert main.photo_check(names, around, meta, set(names))["problems"] == []
+    c = main.photo_check(names, around, meta, set(names[:26]))  # nothing usable from 250 to 360 degrees
+    assert c["gap"] == 110 and len(c["problems"]) == 2 and c["unplaced"] == names[26:]
+    assert main.photo_check(names, [float("nan")] * 36, meta, set(names)) == {"photos": 36, "placed": 36, "gap": None, "problems": [], "unplaced": []}
+
+
+def test_after_a_scan_the_photos_are_checked_before_the_item_is_put_away(qapp, tmp_path, monkeypatch):
+    import json
+
+    import app
+
+    p = tmp_path / "mug"
+    (p / "cache").mkdir(parents=True)
+    offered, started = [], []
+    monkeypatch.setattr(app.MainWindow, "_offer_photos", lambda self, p, found, build: offered.append((found, build)))
+    monkeypatch.setattr(app.MainWindow, "_start_build", lambda self, p, extra: started.append(extra))
+    monkeypatch.setattr(app.MainWindow, "refresh_scans", lambda self, p=None: None)
+    monkeypatch.setattr(app.QMessageBox, "warning", lambda *a: pytest.fail("a second message"))
+    w = app.MainWindow()
+
+    def scan(n):
+        (p / "frames.json").write_text(json.dumps([{"file": f"{i}.jpg"} for i in range(n)]))
+        (p / "scan.json").write_text('{"source": {"type": "phone"}}')
+        w._check_photos(p)
+
+    scan(7)
+    assert not started and offered.pop() == (["Only 7 photos: at least 20 from all around are needed for a model."], False) and w._too_few(p)
+    scan(40)
+    assert started == [["--until", "4"]] and w.checking and not w._too_few(p)
+
+    def ended(code, check, err=""):
+        (p / "cache" / "check.json").write_text(json.dumps(check))
+        w.checking, w.building, w.stopped_at = True, p, 4 if code == 0 else 0
+        w.build_job = type("Job", (), {"cancelled": False})()
+        w._build_done(code, err)
+
+    ended(0, {"photos": 40, "placed": 39, "problems": []})
+    assert not offered and "39 of 40" in w.stage_lbl.text()
+    ended(0, {"photos": 40, "placed": 20, "problems": ["One side is missing"]})
+    assert offered.pop() == (["One side is missing"], True)
+    ended(1, {"photos": 40, "placed": 5, "problems": ["Only 5 of 40"]}, "Only 5 photos could be placed")
+    assert offered.pop() == (["Only 5 of 40"], False)
+    ended(1, {}, "No photos overlap enough.")
+    assert offered.pop() == (["No photos overlap enough."], False)
+    w.deleteLater()
+
+
+def test_a_new_scan_asks_what_the_item_is_like(qapp):
+    import app
+
+    d = app.CaptureDialog(None, "scan")
+    tips = []
+    for b in d.kinds.buttons():
+        b.setChecked(True)
+        tips.append(d.kind_tip.text())
+    assert tips[0] == "" and "newspaper" in tips[1] and "powder" in tips[2] and "powder" in tips[3]
+    d.deleteLater()

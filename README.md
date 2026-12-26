@@ -40,6 +40,8 @@ python app.py
    100 mm, type what it measures in the Print mat window.
 2. **Scan** — put the item in the middle of the mat, click **+ New scan** and scan the QR code with your phone.
    The phone shows its camera view with a round record button at the bottom (tap to pause / resume).
+   - Say what the item is like: **Normal**, **Plain**, **Shiny** or **See-through**. The app then tells you how to prepare
+     it and what to expect.
    - **First time with this camera:** it calibrates itself on the same connection. Point the phone at the mat and
      move slowly around it, higher and lower; 15 photos are taken automatically and it switches to scanning by
      itself (the item can stay on the mat; **Skip** = sizes are estimated). Under 1 px accuracy is good.
@@ -48,11 +50,16 @@ python app.py
      in it at the first shot (no tapping), the frame turns green whenever that same item sits inside it, and a photo
      is taken each time you have moved on a little and the picture is sharp. Follow the three steps on the phone:
      1. phone **upright (portrait)**: walk around at arm's length (50–70 cm),
-     2. phone **sideways (landscape)**: go around again closer (the item nearly fills the frame, but stays whole),
+     2. phone **sideways (landscape)**: go around again closer (the item nearly fills the white frame; a bit over it is fine as
+        long as the whole item stays in the picture),
      3. phone **sideways**: go around from halfway up (6 photos that link the two heights), then from above, and take one
         shot straight down.
      The screen can stay upright (rotation lock on is fine): the page turns the picture itself from the phone's
      tilt sensor.
+   - One slow round per step is enough. When no photo is taken, the phone and the PC say why.
+   - **Leave the item where it is after Finish**: the app checks right away whether the photos fit together and whether a
+     side is missing. If so, **Add photos** opens the scan again, and the grey parts of the ring show where to stand. The
+     build goes on from this check, so it costs no extra time. A scan with fewer than 20 photos can't be built.
 3. **Build** — pick quality and power, press **Build**. The ticked formats are exported automatically.
 
 The window has three panels, like Meshroom: **Projects** (your scans), **Images** (the selected scan's photos; ✗ marks
@@ -186,6 +193,8 @@ painting 21 s → 16 s; camera solving, cut-outs and the UV unwrap stay on the p
 |---|---|
 | Phone can't open the page | Same Wi-Fi? Allow the app on private networks in Windows Firewall; port in use → Settings → port |
 | "Only N photos could be placed" | Item too plain/shiny/dark: add light, put the mat under it, take photos closer together |
+| "More photos are needed" after a scan | Leave the item and the light as they are, press **Add photos** and walk to the grey parts of the ring |
+| Checked as **Failed** or **Usable** | The list under the size says what is wrong and what to do. Failed: a side was never photographed, background was built with the item, or the model doesn't match the photos |
 | No size in the report | The mat was not seen: keep it in view, or enter a known size |
 | Model has a lid / bulges | Plain surfaces can't be refined from colour; add texture (e.g. tape marks) or more photos |
 | 3D preview is off | Graphics driver too old: update it, or open the model in Blender/MeshLab |
@@ -195,7 +204,9 @@ painting 21 s → 16 s; camera solving, cut-outs and the UV unwrap stay on the p
 
 - Hollows (bowls, cups) need photos looking into them and visible texture inside; thin walls can come out ~1 mm too thick.
 - What no photo sees is guessed: take photos from above too, or a lid stays rough and can change the measured height.
-- Shiny, transparent and plain white items are hard for any photogrammetry.
+- Shiny and see-through items are hard for any photogrammetry: polished metal, glass and clear plastic give the outer shape at
+  best without a thin coat of washable matte spray or powder.
+- Thin loose parts, such as a mouse's cable, often come out broken or with some of the table between them.
 - Phone frames are limited to the browser stream (about 1080p).
 
 ## Development

@@ -10,6 +10,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -19,7 +20,7 @@ import calibrate
 import ingest
 import mat
 import track
-from util import UserError, atomic_write_bytes
+from util import UserError, atomic_write_bytes, read_json
 
 log = logging.getLogger(__name__)
 STEPS = {
@@ -40,6 +41,9 @@ LOCK_INTERVAL = 0.25  # seconds between looks for the item in the frame while a 
 CHECK_EVERY = 1.0  # seconds between looks while no photo is due (keeps the message current at little CPU cost)
 SAME_SPOT = 25.0  # degrees walked since the item was last recognised: it is still the same one, however different a plain or shiny side looks
 SAY_WHY_AFTER = 4.0  # seconds without a photo until the screen says why
+MIN_PHOTOS = 20  # fewer can't show an item from all round: no build is offered
+OLD_VIEWS = 36  # earlier photos that a new view is compared with, to find out where on the ring it is
+CLOSER = "Move closer: the item should fill the white frame"
 RELOCK_ANY_AFTER = 5.0  # not seen this long: accept whatever item is in the frame again (it may show an unseen side)
 
 
@@ -79,14 +83,20 @@ class CaptureSession:
         self.gallery: list = []  # ORB descriptors of the item from the lock and every saved photo (recognise it again)
         self.lock_prev, self._last_lock, self.lost_since, self.frame_size = None, 0.0, None, None
         self.item = None  # last look inside the fixed frame: (box, why, features); box None = not there
+        self.sure = True  # the last two looks said the same
         self.seen_at = None  # heading at which the item was last recognised
         self.seen = None  # features from the last look that recognised the item (its look changes as you walk around)
         self.diag_dir, self._diag_snap = (scan_dir / "diagnostics") if diagnostics and scan_dir else None, 0.0
         if self.diag_dir:
             self.diag_dir.mkdir(exist_ok=True)
-        for f in self.saved:  # adding photos to an existing scan: pre-fill its coverage ring
-            if f.get("step") in STEPS and f.get("heading") is not None:
+        self.old_views = None  # features of earlier photos, being read: where is the ring, seen from the phone's new compass start?
+        self.line_up_tries = 0
+        unusable = set((read_json(scan_dir / "cache" / "check.json", {}) or {}).get("unplaced", [])) if scan_dir else set()
+        for f in self.saved:  # adding photos to an existing scan: pre-fill its coverage ring, but for photos the build could not use
+            if f.get("step") in STEPS and f.get("heading") is not None and f["file"] not in unusable:
                 self._fill(f["step"], f["heading"], f.get("elevation"))
+        if self.saved:
+            self._read_old_views()
 
     # ---------------------------------------------------------- controls
 
@@ -189,7 +199,7 @@ class CaptureSession:
             self.gallery = (self.gallery + [feats])[-12:]  # accepted as a side not seen yet: recognise it from now on
         self.seen, self.seen_at = feats, heading
         if max(box[2] / w, box[3] / h) < (0.18 if self.step == 1 and pose else track.MIN_FILL[self.step]):
-            return box, "Move closer: the item should fill the white frame", feats
+            return box, CLOSER, feats
         return box, "", feats
 
     @staticmethod
@@ -266,6 +276,8 @@ class CaptureSession:
         heading = elevation = None
         s_heading, s_elevation = sensor_view(sensors)
         if (zero := (sensors or {}).get("zero")) != self.zero:
+            if self.zero is not None and self.saved:  # the page was reloaded: its compass counts from another direction now
+                self._read_old_views()
             self.zero, self.heading_offset, self.seen_at = zero, None, None
         if pose:
             heading, elevation = pose["heading"], pose["elevation"]
@@ -274,15 +286,23 @@ class CaptureSession:
         else:
             heading = None if s_heading is None else (s_heading + (self.heading_offset or 0.0)) % 360
             elevation = s_elevation
+        if self.old_views is not None and (pose or s_heading is None):
+            self.old_views = None  # the mat gives the direction, or nothing does
+        if self.old_views is not None:
+            if not self._line_up(frame, s_heading, s_elevation):
+                return self._state("Hold still: finding where you left off…", "amber", item=self.item[0] if self.item else None)
+            heading = (s_heading + (self.heading_offset or 0.0)) % 360
         # the frame never moves: the item has to come into it. Sharpness and light are measured on the item as last seen there
         seen = self.item[0] if self.item and self.item[0] is not None else track.guide_rect(w, h, self.step)
-        g = self.guide.check(frame, seen, self.step, pose["distance"] if pose else None, elevation, n_mat, now)
+        g = self.guide.check(frame, seen, self.step, elevation, n_mat, now)
         self.state["dist_mm"] = round(pose["distance"]) if pose else None
         due = self._due_heading(frame, heading, elevation) if g["ok"] or heading is not None else None
         save_at = due if g["ok"] else None
         if self.item is None or now - self._last_lock >= (LOCK_INTERVAL if save_at is not None else CHECK_EVERY):
             self._last_lock = now
+            before = self.item[1] if self.item else ""
             self.item = self._look(frame, pose, now, heading)
+            self.sure = self.item[1] == before  # one odd look must not send anybody back or closer
             self.lost_since = None if self.item[0] is not None else (self.lost_since or now)
             box, why, feats = self.item
             if box is not None and not why and save_at is not None:  # saved only from a frame the item was just seen in
@@ -295,10 +315,10 @@ class CaptureSession:
         ring = self.bins[self.step]
         if g["ok"] and due is None and heading is not None and self.step < 3 and not all(ring) and now - self.last_photo > SAY_WHY_AFTER:
             g = {**g, "message": "Photos from here are done: walk on to a grey part of the ring", "level": "amber"}
-        if why := self.item[1]:
+        if (why := self.item[1]) and (self.sure or not why.startswith("Move")):
             g = {**g, "message": why, "level": "red" if why.startswith("Point") else "amber"}
         if due is not None and (why or not g["ok"]):
-            self._refuse(g["message"], due)
+            self._refuse(why or g["message"], due)
         if sum(ring) >= RING_DONE[self.step] and (self.step != 3 or elevation is None or (self.top_shot and len(self.links) >= LINKS)):
             if self.step < 3:
                 self.step += 1
@@ -309,6 +329,44 @@ class CaptureSession:
                 self.finished = True
                 g = {**g, "message": "All steps done: tap Finish", "level": "green"}
         return self._state(g["message"], g["level"], item=self.item[0] if self.item else None)
+
+    def _read_old_views(self) -> None:
+        old = sorted((f for f in self.saved if f.get("heading") is not None and (f.get("elevation") or 0) <= 60), key=lambda f: f["heading"])
+        old = [old[i] for i in np.unique(np.linspace(0, len(old) - 1, min(OLD_VIEWS, len(old))).astype(int))] if len(old) >= 3 else []
+        self.line_up_tries = 0
+        if old and not any(f.get("mat") for f in old):
+            with ThreadPoolExecutor(1) as ex:  # in the background: the picture stays live
+                self.old_views = ex.submit(lambda: [(*self._view(cv2.imread(str(self.dir / "frames" / f["file"]))), f) for f in old])
+                ex.shutdown(wait=False)
+
+    def _view(self, frame) -> tuple:
+        import sfm
+
+        h, w = frame.shape[:2]
+        s = min(1.0, 960 / max(w, h))
+        small = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else frame
+        return sfm.extract_features([small], 2000)[0], self._K(*small.shape[1::-1])
+
+    def _line_up(self, frame, heading, elevation) -> bool:
+        """The phone's compass counts from a new direction each time its page opens. Find how far that is turned against the
+        photos of before, so that the ring shows the right parts as done. False: ask again with the next frame."""
+        import sfm
+
+        if not self.old_views.done():
+            return False
+        feats, ks, meta = map(list, zip(*self.old_views.result()))
+        new, k = self._view(frame)
+        meta = [*meta, {"heading": heading, "elevation": elevation or 0.0}]
+        turn = sfm._compass_turn([*feats, new], [*ks, k], meta, list(range(len(feats))), [len(feats)])
+        self.line_up_tries += 1
+        if turn is None and self.line_up_tries < 5:
+            return False
+        if turn is None:  # an empty ring asks for more photos than needed; a wrongly turned one for the wrong ones
+            log.info("could not tell where the earlier photos were taken: starting an empty ring")
+            self.bins, self.links, self.top_shot = {s: [False] * STEPS[s]["bins"] for s in STEPS}, [], False
+            self.step_headings = {s: [] for s in STEPS}
+        self.heading_offset, self.old_views = -(turn or 0.0), None
+        return True
 
     def _due_heading(self, frame, heading, elevation) -> float | None:
         """The heading to save this frame at, or None when no photo is due (too close to one already taken)."""

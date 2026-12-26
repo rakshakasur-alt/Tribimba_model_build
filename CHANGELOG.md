@@ -8,6 +8,25 @@
 - The phone and the PC say why no photo is taken, and the scan keeps count of the reasons.
 - Black items are no longer called too dark in a bright room, plain or shiny items are recognised while you walk on, and
   step 2 accepts items that fill 55 % of the picture (it was 70 %, which refused many photos).
+- No more "Move closer", "Move back" in turn. The item may reach over the white frame as long as the whole of it is in the
+  picture: going 12 % closer than the last photo used to be refused in nearly half of the photos of step 2. One odd look no
+  longer sends anybody back, and with the mat a small item is no longer both too close and too far away.
+- Far more photos are used. Photos taken near each other by the phone's compass are now compared closely, also on a plain item
+  on a repeating cloth, and photos that fell apart into two groups are joined again when the photos and sensors confirm it. In 18 test scans 1030 of 1077
+  photos are used, it was 845.
+- The cut-out no longer drops lids or adds the cloth: it uses the box the phone drew round the item, picks among the AI's
+  answers the one that fits the other photos and that the AI is sure of, and keeps openings where the table shows through
+  (handles, cable loops, a headphones' band). A box that holds only a part of the item in one photo no longer cuts a corner off.
+- A cloth that hangs down round a stool is recognised as the table, so the model ends flat there instead of in rags.
+- Without a graphics card the AI cuts out 30 photos spread round the item and the shape gives the outlines of the rest. The
+  AI needs less than half of the memory it did. As on a PC with 4 cores and no graphics card, Normal takes 30 % less time
+  over 17 scans (2 to 5 minutes each) and never more than 1.5 GB of memory, it was up to 3.2 GB.
+- Boxes on a table are measured along their sides, not across their corners.
+- An honest verdict: a model built from one side only, with more than half of the item missing or much larger than the item in
+  the photos, is **Failed**. A missing cable no longer fails a good model; the app says that it is missing.
+- After a scan the app checks right away whether the photos fit together and offers **Add photos** while the item still
+  stands there. Scans with fewer than 20 photos are not built.
+- The app asks what the item is like (normal, plain, shiny, see-through) and says how to prepare it.
 - Every model is now checked against the photos and marked **Good**, **Usable** (with the problems and what to do) or
   **Failed**. Some photos are predicted from their neighbours through the finished model; where shape or camera positions
   are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model

@@ -183,6 +183,35 @@ def test_a_plain_item_gets_photos_too(tmp_path, profiles, quick_lock):
     assert len(turns) >= 9 and turns.max() <= 15, (turns, ingest.load_scan(folder).get("refused"))
 
 
+def test_a_reopened_scan_shows_the_right_parts_as_missing(tmp_path, profiles):
+    """Each time the phone's page opens, its compass counts from another direction: the ring is turned back by looking at the
+    earlier photos. Photos that the check could not use count as missing."""
+    rng = np.random.default_rng(3)
+    cloth, sides = cv2.resize(rng.integers(0, 255, (125, 125), dtype=np.uint8), (1000, 1000)), [_texture(rng) for _ in range(5)]
+    folder = ingest.create_scan(tmp_path, "s", {})
+
+    def shot(heading):
+        a = np.radians(heading)
+        return _render(*look_at(np.array([500 * np.sin(a), -500 * np.cos(a), 250]), np.array([0, 0, 40.0])), cloth, sides, rng)
+
+    meta = []
+    for i, h in enumerate(range(5, 250, 10)):  # the last third is missing
+        cv2.imwrite(str(folder / "frames" / f"{i:04d}.jpg"), shot(h))
+        meta.append({"file": f"{i:04d}.jpg", "step": 1, "heading": float(h), "elevation": 25.0, "zero": 1, "order": i})
+    ingest.save_frames_meta(folder, meta)
+    (folder / "cache").mkdir(exist_ok=True)
+    (folder / "cache" / "check.json").write_text('{"unplaced": ["0002.jpg"]}')
+    sess = capture.CaptureSession(folder, "phone", "scan")
+    assert sum(sess.bins[1]) == 24 and not sess.bins[1][2]
+    sess.old_views.result()
+    assert sess._line_up(shot(100), (100 + 77) % 360, 25.0)  # the same place, but the new compass is 77 degrees ahead
+    assert abs((sess.heading_offset + 77 + 180) % 360 - 180) < 6 and sum(sess.bins[1]) == 24
+    sess._read_old_views()
+    sess.old_views.result()
+    blank = np.full((960, 1280, 3), 90, np.uint8)
+    assert [sess._line_up(blank, 0.0, 25.0) for _ in range(5)] == [False] * 4 + [True] and not any(sess.bins[1])  # no idea: start afresh
+
+
 def test_the_ring_can_always_be_finished(tmp_path, profiles):
     """However the photos fall, an empty part of the ring still takes one (5 real scans were stuck below the 32 needed)."""
     frame = np.zeros((160, 90, 3), np.uint8)
@@ -211,9 +240,39 @@ def test_a_black_item_in_a_bright_room_is_not_too_dark():
     def message(item, room):
         frame, guide = np.full((90, 160, 3), room, np.uint8), track.Guide()
         frame[30:60, 60:100] = item
-        return [guide.check(frame, (60, 30, 40, 30), 1, None, 25, 0, 0.0) for _ in range(5)][-1]["message"]
+        return [guide.check(frame, (60, 30, 40, 30), 1, 25, 0, 0.0) for _ in range(5)][-1]["message"]
 
     assert message(20, 130).startswith("Good") and "Flash" in message(20, 50)
+
+
+@pytest.mark.parametrize("step", [1, 2, 3])
+def test_no_move_back_while_the_whole_item_is_in_the_picture(step):
+    """The white frame is only where the item sits best. Close to it people kept being sent back and closer in turn."""
+    import track
+
+    h, w = (640, 360) if step == 1 else (360, 640)
+    for share in (0.6, 0.75, 0.9):  # of the picture, up to well outside the white frame
+        frame, bw, bh = np.full((h, w, 3), (90, 140, 170), np.uint8), int(share * w), int(share * h)
+        frame += np.random.default_rng(0).integers(0, 12, frame.shape, np.uint8)
+        x, y = (w - bw) // 2, (h - bh) // 2
+        frame[y:y + bh, x:x + bw] = (150, 60, 30)
+        box, why = track.find_item(frame, track.guide_rect(w, h, step))
+        assert why == "" and track.iou(box, (x, y, bw, bh)) > 0.9 and share >= track.MIN_FILL[step]
+    frame[:] = (150, 60, 30)
+    frame[:20] = (90, 140, 170)  # really too close: three sides are cut off
+    box, why = track.find_item(frame, track.guide_rect(w, h, step))
+    assert box is None and "in the picture" in why
+
+
+def test_one_odd_look_sends_nobody_back(tmp_path, profiles, monkeypatch):
+    sess = capture.CaptureSession(ingest.create_scan(tmp_path, "s", {}), "phone", "scan")
+    sess.gallery, box = [None], (30.0, 40.0, 60.0, 60.0)
+    looks = iter([(box, "", None), (None, capture.track.BACK, None), (box, "", None), (None, capture.track.BACK, None), (None, capture.track.BACK, None)])
+    monkeypatch.setattr(sess, "_look", lambda *a: next(looks))
+    monkeypatch.setattr(capture, "LOCK_INTERVAL", 0)
+    monkeypatch.setattr(capture, "CHECK_EVERY", 0)
+    said = [sess._process(np.full((160, 90, 3), 128, np.uint8), None, None)["message"] for _ in range(5)]
+    assert [m == capture.track.BACK for m in said] == [False, False, False, False, True]
 
 
 def test_step_3_links_the_sides_to_the_top(tmp_path, profiles):
@@ -228,7 +287,7 @@ def test_step_3_links_the_sides_to_the_top(tmp_path, profiles):
     assert sess._due_heading(frame, 5.0, 60) == 5.0  # a link never blocks the photo above it
     import track
     seen = track.Guide().check
-    msgs = [seen(np.full((90, 160, 3), 128, np.uint8), (0, 0, 160, 90), 3, None, e, 0, 0.0)["message"] for e in [20] * 5 + [40] * 5]
+    msgs = [seen(np.full((90, 160, 3), 128, np.uint8), (0, 0, 160, 90), 3, e, 0, 0.0)["message"] for e in [20] * 5 + [40] * 5]
     assert msgs[4] == track.TEXT["higher"] and msgs[-1].startswith("Good")
 
 

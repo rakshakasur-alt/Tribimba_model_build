@@ -348,6 +348,17 @@ class LiveView(QLabel):
         self.boxed.emit(((r.x() - self.frame_rect.x()) * fx, (r.y() - self.frame_rect.y()) * fx, r.width() * fx, r.height() * fx))
 
 
+ITEM_KINDS = {
+    "Normal": "",
+    "Plain": "One colour, hardly any print: put the mat, a newspaper or other printed paper under it, and don't move the two against each other. "
+             "The pattern shows the app where each photo was taken.",
+    "Shiny": "Polished metal, glazed or lacquered: reflections move as you walk, so the surface comes out rough. A thin coat of washable matte spray or "
+             "baby powder fixes that, if the item can take it. Without it, expect the overall shape only. Use soft light and no flash.",
+    "See-through": "Glass or clear plastic: the camera sees what is behind it, so without a thin coat of washable matte spray or powder expect the "
+                   "outer shape at best, often less. Put printed paper under it.",
+}
+
+
 class CaptureDialog(QDialog):
     """New scan / Add photos / Calibrate: pick Phone or Webcam, then a live mirror with the guidance overlay."""
 
@@ -378,7 +389,19 @@ class CaptureDialog(QDialog):
             row.addWidget(w)
         row.addStretch()
         form.addRow("Source", row)
+        self.kind_tip = QLabel(wordWrap=True)
+        self.kind_tip.hide()
+        if mode == "scan" and not into:
+            kinds, self.kinds = QHBoxLayout(), QButtonGroup(self)
+            for text, tip in ITEM_KINDS.items():
+                b = QRadioButton(text, checked=not tip)
+                b.toggled.connect(lambda on, tip=tip: on and (self.kind_tip.setText(tip), self.kind_tip.setVisible(bool(tip))))
+                self.kinds.addButton(b)
+                kinds.addWidget(b)
+            kinds.addStretch()
+            form.addRow("The item is", kinds)
         lay.addLayout(form)
+        lay.addWidget(self.kind_tip)
         hint = ("Point the camera at the mat and move slowly around it. Photos are taken and the calibration finishes on its own." if mode == "calibrate" else
                 "Put the item in the middle of the mat. A new camera calibrates itself first (point it at the mat). "
                 "Then point the camera so the item sits inside the white frame (it never moves; it turns green when the item is recognised). "
@@ -1135,7 +1158,7 @@ class MainWindow(QMainWindow):
         self.build_pct = 0
         self.last_export_dir: Path | None = None
         self.pending_update = None
-        self.stopped_at, self.kept_stages = 0, None
+        self.stopped_at, self.kept_stages, self.checking = 0, None, False
         self.shown_glb: Path | None = None  # what the 3D view shows (it follows the build live)
         self._build_menus()
         self._build_ui()
@@ -1667,7 +1690,10 @@ class MainWindow(QMainWindow):
                 self.build_btn.setText("Resume build")
             else:
                 self.build_btn.setText("Rebuild" if rep else "Build")
-        self.build_btn.setEnabled(p is not None or busy)
+        few = p is not None and not busy and self._too_few(p)
+        if few:
+            self.build_btn.setText("Too few photos: add more")
+        self.build_btn.setEnabled((p is not None or busy) and not few)
         self.clear_btn.setEnabled(p is not None and not busy)
         self.stages.set_busy(busy or p is None)
         if p is not None and not busy:
@@ -1678,6 +1704,14 @@ class MainWindow(QMainWindow):
         built = p is not None and (p / "cache" / "model.npz").exists()
         self.export_btn.setEnabled(built and not busy)
         self.open_btn.setEnabled(p is not None)
+
+    @staticmethod
+    def _too_few(p: Path) -> bool:
+        """A scan from the phone or webcam that stopped early. Imported photos and scans built before are left to the user."""
+        from capture import MIN_PHOTOS
+
+        kind = ((read_json(p / "scan.json", {}) or {}).get("source") or {}).get("type")
+        return kind in ("phone", "webcam") and not (p / "out" / "report.json").exists() and len(read_json(p / "frames.json", []) or []) < MIN_PHOTOS
 
     def _scan_menu(self, pos):
         it = self.scan_list.itemAt(pos)
@@ -1729,6 +1763,33 @@ class MainWindow(QMainWindow):
         self.refresh_scans()
 
     # -------------------------------------------------- capture / import
+    def _check_photos(self, p: Path):
+        """Right after a scan, while the item is still there: do the photos fit together, and is a side missing? These are the
+        first steps of the build, which goes on from there."""
+        from capture import MIN_PHOTOS
+
+        n = len(read_json(p / "frames.json", []) or [])
+        if n < MIN_PHOTOS:
+            self._offer_photos(p, [f"Only {n} photos: at least {MIN_PHOTOS} from all around are needed for a model."], build=False)
+        elif not self.build_job:
+            self.checking = True
+            self._start_build(p, ["--until", "4"])
+
+    def _offer_photos(self, p: Path, found: list[str], build: bool):
+        box = QMessageBox(QMessageBox.Icon.Warning, APP_NAME, "Leave the item where it is: more photos are needed.\n\n" + "\n".join(found) +
+                          "\n\nAdd photos opens the scan again: the grey parts of the ring show where they are missing.", parent=self)
+        add = box.addButton("Add photos", QMessageBox.ButtonRole.AcceptRole)
+        go = box.addButton("Build anyway", QMessageBox.ButtonRole.DestructiveRole) if build else None
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(add)
+        box.exec()
+        if p != self.current:
+            return
+        if box.clickedButton() is add:
+            self.add_photos("capture")
+        elif go is not None and box.clickedButton() is go:
+            self._ask_build([])
+
     def new_scan(self):
         dlg = CaptureDialog(self, "scan")
         dlg.exec()
@@ -1738,6 +1799,7 @@ class MainWindow(QMainWindow):
         if dlg.folder and (dlg.folder / "frames.json").exists():
             self.refresh_scans(dlg.folder)
             self.build_btn.setFocus()
+            self._check_photos(dlg.folder)
 
     def calibrate(self):
         CaptureDialog(self, "calibrate").exec()
@@ -1746,8 +1808,11 @@ class MainWindow(QMainWindow):
         if not self.current or self.current == self.building:
             return
         if how == "capture":
-            CaptureDialog(self, "scan", into=self.current).exec()
-            self.refresh_scans(self.current)
+            p, before = self.current, len(read_json(self.current / "frames.json", []) or [])
+            CaptureDialog(self, "scan", into=p).exec()
+            self.refresh_scans(p)
+            if len(read_json(p / "frames.json", []) or []) > before:
+                self._check_photos(p)
         else:
             files, _ = QFileDialog.getOpenFileNames(self, "Add photos", settings().value("last_import", str(Path.home())), self._photo_filter())
             if files:
@@ -1904,7 +1969,8 @@ class MainWindow(QMainWindow):
             self.build_pct = round(100 * stage_pct)
             self.progress.setValue(self.build_pct)
             note = f" · {d['note']}" if d.get("note") else ""
-            self.stage_lbl.setText(f"Stage {d['stage']}/{d['of']} {d['name']}{note}")
+            self.stage_lbl.setText(f"Checking the photos, leave the item where it is · {d['name']}{note}" if self.checking else
+                                   f"Stage {d['stage']}/{d['of']} {d['name']}{note}")
             self.setWindowTitle(f"{self.build_pct}% · {APP_NAME}")
             for i in range(self.scan_list.count()):
                 it = self.scan_list.item(i)
@@ -1921,14 +1987,21 @@ class MainWindow(QMainWindow):
                 self.last_export_dir = Path(files[0]).parent
 
     def _build_done(self, code, err):
-        p, job = self.building, self.build_job
-        self.build_job, self.building = None, None
+        p, job, checking = self.building, self.build_job, self.checking
+        self.build_job, self.building, self.checking = None, None, False
+        check = (read_json(p / "cache" / "check.json", {}) or {}) if checking and not job.cancelled else {}
+        if code != 0 and checking and not job.cancelled and not check.get("problems"):  # nothing fitted together at all
+            check = {"problems": [err or "The photos could not be used."]}
         rep = read_json(p / "out" / "report.json", {}) or {}
         self.stages.done(code == 0, job.cancelled, self.stopped_at)
         self.setWindowTitle(APP_NAME)
         self.progress.setValue(100 if code == 0 else 0)
         self.kept_stages = p if code == 0 and self.stopped_at else None  # keep this run's marks, not the last full build's
-        if code == 0 and self.stopped_at:
+        if check.get("problems"):
+            self.stage_lbl.setText("More photos are needed")
+        elif check:
+            self.stage_lbl.setText(f"The photos are fine: {check['placed']} of {check['photos']} fit together. Press Build.")
+        elif code == 0 and self.stopped_at:
             self.stage_lbl.setText(f"Stopped after step {self.stopped_at} · ▶ a later step to go on")
         elif code == 0:
             head, bad = outcome(rep)
@@ -1940,8 +2013,13 @@ class MainWindow(QMainWindow):
         else:
             self.stage_lbl.setText("Build failed")
             QMessageBox.warning(self, APP_NAME, err or "The build failed. Details are in the scan's build.log.")
+        note = self.stage_lbl.text()
         self.refresh_scans(p)
-        if code == 0 and not self.stopped_at and outcome(rep)[1]:
+        if check:
+            self.stage_lbl.setText(note)  # not the build time estimate
+            if check["problems"]:
+                self._offer_photos(p, check["problems"], build=code == 0)
+        elif code == 0 and not self.stopped_at and outcome(rep)[1]:
             QMessageBox.warning(self, APP_NAME, outcome(rep)[0] + "\n\n" + "\n\n".join(problems(rep)))
         elif code == 0 and not self.stopped_at and p == self.current and rep.get("scale", {}).get("source") == "none":
             self.enter_known(intro="No mat was used, so the model has the right shape but not its real size.\n")

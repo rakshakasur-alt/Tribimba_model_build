@@ -11,7 +11,7 @@ import numpy as np
 
 PRIORITY = ["distance", "blurry", "light", "mat"]
 TEXT = {
-    "back": "Move back", "blurry": "Hold steady", "dark": "Too dark: turn on a light, or tap Flash on the phone", "glare": "Glare: avoid direct light",
+    "blurry": "Hold steady", "dark": "Too dark: turn on a light, or tap Flash on the phone", "glare": "Glare: avoid direct light",
     "mat": "Keep the mat in view", "lower": "Lower the camera a little", "higher": "Raise the camera above the item",
 }
 LINK_FROM = 35  # step 3 takes photos from this height up (degrees above level)
@@ -28,11 +28,9 @@ class Guide:
         self.mat_seen_at = None
         self.last_sharpness = 0.0
 
-    def check(self, frame: np.ndarray, box, step: int, dist_mm: float | None, elevation: float | None, mat_corners: int, now: float) -> dict:
+    def check(self, frame: np.ndarray, box, step: int, elevation: float | None, mat_corners: int, now: float) -> dict:
         issues = {}
-        if step == 1 and dist_mm is not None and dist_mm < 500:  # too far shows up as a small item instead ("Move closer")
-            issues["distance"] = TEXT["back"]
-        elif elevation is not None and step < 3 and elevation > 45:
+        if elevation is not None and step < 3 and elevation > 45:
             issues["distance"] = TEXT["lower"]
         elif elevation is not None and step == 3 and elevation < LINK_FROM:
             issues["distance"] = TEXT["higher"]
@@ -68,7 +66,8 @@ class Guide:
 
 # ---------------------------------------------------------------- finding the item (no tapping)
 
-GUIDE = {1: 0.65, 2: 0.85, 3: 0.80}  # guide frame: centred, frame-shaped, this share of the view (= the step's largest fill)
+BACK = "Move back: the whole item must fit in the picture"
+GUIDE = {1: 0.65, 2: 0.85, 3: 0.80}  # guide frame: centred, frame-shaped, this share of the view (the step's best size)
 
 
 def guide_rect(w: int, h: int, step: int) -> tuple[float, float, float, float]:
@@ -84,7 +83,18 @@ def iou(a, b) -> float:
 
 
 def find_item(frame: np.ndarray, rect, bg_hint: np.ndarray | None = None) -> tuple[tuple | None, str]:
-    """The item inside the guide frame: GrabCut with everything outside the frame as background. (box, "") or (None, why)."""
+    """The item inside the guide frame: (box, "") or (None, why). An item that spills over the frame is fine as long as the
+    picture holds all of it: what is not found inside the frame is looked for in the whole picture."""
+    box, why = _find_in(frame, rect, bg_hint)
+    if box is None:
+        h, w = frame.shape[:2]
+        box, why2 = _find_in(frame, (0.01 * w, 0.01 * h, 0.98 * w, 0.98 * h), bg_hint)
+        why = "" if box else BACK if BACK in (why, why2) else why
+    return box, why
+
+
+def _find_in(frame: np.ndarray, rect, bg_hint: np.ndarray | None = None) -> tuple[tuple | None, str]:
+    """GrabCut with everything outside rect as background."""
     h, w = frame.shape[:2]
     s = min(1.0, 320 / max(w, h))
     small = cv2.resize(frame, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else frame
@@ -97,18 +107,18 @@ def find_item(frame: np.ndarray, rect, bg_hint: np.ndarray | None = None) -> tup
     try:
         cv2.grabCut(small, gm, None, np.zeros((1, 65)), np.zeros((1, 65)), 5, cv2.GC_INIT_WITH_MASK)  # 5 passes: tight on busy mats (~0.2 s)
     except cv2.error:
-        return None, "Point the camera at the item: it should sit inside the frame"
+        return None, "Point the camera at the item: all of it must be in the picture"
     m = ((gm == cv2.GC_FGD) | (gm == cv2.GC_PR_FGD)).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     n, _, stats, _ = cv2.connectedComponentsWithStats(m)
     if n < 2:
-        return None, "Point the camera at the item: it should sit inside the frame"
+        return None, "Point the camera at the item: all of it must be in the picture"
     bx, by, bw, bh, area = stats[1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))]
     if area < 0.06 * rw * rh or bw < 6 or bh < 6:
-        return None, "Point the camera at the item: it should sit inside the frame"
+        return None, "Point the camera at the item: all of it must be in the picture"
     touch = sum((bx <= x0 + 1, by <= y0 + 1, bx + bw >= x0 + rw - 1, by + bh >= y0 + rh - 1))
     if touch >= 2:  # the item spills over the frame (or the background was not told apart)
-        return None, "Move back: the whole item must fit inside the frame"
+        return None, BACK
     return (bx / s, by / s, bw / s, bh / s), ""
 
 
