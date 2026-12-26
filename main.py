@@ -822,7 +822,7 @@ def build(folder: Path, a) -> dict:
                 occ = mesh.refine(occ, origin, voxel, cams, ks, images, max_depth_mm=0.12 * float((hi - lo).max()), thresh=P["refine_thresh"],
                                   passes=P["refine_passes"], progress=_Span(prog, 40, 95))
             on_floor = has_mat or bool(floor_tol)
-            turn, floor_z = mesh.stand(depths, cams) if depths and not on_floor else (np.eye(3), 0.0)
+            turn, floor_z = mesh.stand(depths, cams, on_floor) if depths and not has_mat else (np.eye(3), 0.0)
             mm = mesh.to_mesh(occ, origin, voxel, flat_bottom=on_floor or bool(depths), max_faces=P["max_faces"], floor_z=floor_z, turn=turn)
             if depths:
                 mesh.snap(mm, depths, cams, voxel, turn, floor_z)
@@ -866,7 +866,7 @@ def build(folder: Path, a) -> dict:
         # is it any good? Before painting, so a bad one never replaces an earlier model that is
         prog.update(0, "checking the shape")
         n_used = sum(c is not None for c in cams)
-        verdict = quality.verdict(quality.photo_fit(verts, faces, cams, get_image, outlines), n_used, n_img,
+        verdict = quality.verdict(quality.photo_fit(verts, faces, cams, get_image, outlines, [f.get("box") for f in used]), n_used, n_img,
                                   sum(c is not None and o for c, o in zip(cams, has_outline)), mesh.coverage_warning(cams, (verts.max(0) + verts.min(0)) / 2))
         if edited and verdict["status"] == quality.FAILED:  # the user's own shape may differ from the photos on purpose
             verdict["status"] = quality.USABLE

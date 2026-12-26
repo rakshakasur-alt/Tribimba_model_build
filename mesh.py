@@ -658,14 +658,15 @@ def mat_background(img, r, t, k, square_mm: float) -> np.ndarray:
 _MAT_CACHE: dict = {}
 
 
-def stand(depths: dict, cams) -> tuple[np.ndarray, float]:
+def stand(depths: dict, cams, on_floor: bool = False) -> tuple[np.ndarray, float]:
     """How the item stands, from the measured surface: the turn that makes it upright (and lines up straight sides with
     the axes, or a box would be measured across its corners), and the height of its lowest point.
     The solved cameras leave it leaning a few degrees. Upright, its walls line up seen from above, and its rim, top and base
     each lie at one height: the least spread-out (lowest entropy) pair of histograms, within ~7 degrees. A small cost per
     degree keeps an item without such parts as it is.
     No photo looks under an item, so below the lowest measured point the outlines leave a cone, which made the item too
-    tall (and, scaled to a typed height, too narrow)."""
+    tall (and, scaled to a typed height, too narrow).
+    on_floor: it already stands upright on Z = 0 (the table was found), so only its sides are lined up."""
     x = []
     for i, (d, k) in depths.items():
         ys, xs = np.nonzero(np.isfinite(d))
@@ -693,7 +694,7 @@ def stand(depths: dict, cams) -> tuple[np.ndarray, float]:
         return spread(p[:, 2:], 300) + spread(p[:, :2], 150) + 0.0005 * (tilt @ tilt)
 
     tilt = np.zeros(2)  # degrees towards x and y
-    for step in (2, 1, 0.5, 0.25):
+    for step in () if on_floor else (2, 1, 0.5, 0.25):
         tilt = min((tilt + step * np.array([i, j]) for i in range(-2, 3) for j in range(-2, 3)), key=cost)
     r = turn(tilt)
 
@@ -707,8 +708,9 @@ def stand(depths: dict, cams) -> tuple[np.ndarray, float]:
     best = min(range(-45, 45), key=footprint)
     if footprint(best) < 0.92 * footprint(0):  # round items keep the front they have
         r = spin(best)
-    log.info("the model leaned %.1f degrees: straightened", np.degrees(np.arccos(r[2, 2])))
-    return r, float(np.percentile(x @ r[2], 0.5))  # not the very lowest: a few depths are wrong
+        log.info("the model's sides lined up: turned %d degrees", best)
+    log.info("the model leaned %.1f degrees: straightened", np.degrees(np.arccos(min(1.0, r[2, 2]))))
+    return r, 0.0 if on_floor else float(np.percentile(x @ r[2], 0.5))  # not the very lowest: a few depths are wrong
 
 
 def to_mesh(occ: np.ndarray, origin: np.ndarray, v: float, flat_bottom: bool, max_faces: int = 0, floor_z: float = 0.0,
@@ -1026,9 +1028,11 @@ def _rasterise(uv_px: np.ndarray, faces: np.ndarray, size: int):
 
 SIDES = ["front", "front-right", "right", "back-right", "back", "back-left", "left", "front-left"]
 
+HALF = 180  # degrees without photos, from which the model is a guess on more than one side
 
-def coverage_warning(cams, centre) -> str | None:
-    """Largest angle around the item with no photos (0° = front, counter-clockwise seen from above)."""
+
+def coverage_warning(cams, centre) -> tuple[int, str | None]:
+    """Largest angle around the item with no photos (0° = front, counter-clockwise seen from above), and what to tell about it."""
     az = []
     for c in cams:
         if c is None:
@@ -1036,7 +1040,7 @@ def coverage_warning(cams, centre) -> str | None:
         p = -c[0].T @ c[1] - centre
         az.append(np.degrees(np.arctan2(p[0], -p[1])) % 360)
     if len(az) < 4:
-        return None
+        return 0, None
     hist = np.zeros(36, bool)
     hist[(np.array(az) // 10).astype(int) % 36] = True
     best, start, run = 0, 0, 0
@@ -1048,7 +1052,9 @@ def coverage_warning(cams, centre) -> str | None:
         else:
             run = 0
     if best < 4:
-        return None
+        return best * 10, None
     a0, a1 = (start * 10) % 360, ((start + best) * 10) % 360
     side = SIDES[int(((a0 + best * 5) % 360 + 22.5) // 45) % 8]
-    return f"Few photos of the {side} side (heading {a0}–{a1}°). Rescan that side for a sharper result."
+    if best * 10 >= HALF:
+        return best * 10, f"No photos of the {side} side (heading {a0}–{a1}°): the model is only a guess there. Add photos of that side."
+    return best * 10, f"Few photos of the {side} side (heading {a0}–{a1}°). Rescan that side for a sharper result."

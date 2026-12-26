@@ -131,10 +131,11 @@ def test_unwrap_covers_every_triangle_once():
     assert 0.4 < area < 1 and abs((tri >= 0).mean() - area) < 0.03  # nothing overlaps on the texture
 
 
-def test_a_leaning_item_is_stood_upright():
+@pytest.mark.parametrize("degrees, on_floor", [(4, False), (0, True)])
+def test_a_leaning_or_turned_box_is_measured_along_its_sides(degrees, on_floor):
     """A box measured 4 degrees off level and turned 30: made level and square to the axes, its base cut flat and level, its
-    true size kept."""
-    a, b = np.radians([4, 30])
+    true size kept. The same when the table was found: then it is level, but a real 89 x 40 box was reported as 80 x 86."""
+    a, b = np.radians([degrees, 30])
     lean = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])  # upright -> as measured
     lean = lean @ np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
     s = np.arange(-20, 20.1, 0.5)
@@ -150,7 +151,7 @@ def test_a_leaning_item_is_stood_upright():
         d[uv[far, 1].astype(int), uv[far, 0].astype(int)] = z[far]
         cams.append((r, t))
         depths[i] = (d, K)
-    turn, low = mesh.stand(depths, cams)
+    turn, low = mesh.stand(depths, cams, on_floor)
     assert np.degrees(np.arccos((turn @ lean)[2, 2])) < 0.5
     g = (np.mgrid[0:70, 0:70, 0:90].transpose(1, 2, 3, 0) + 0.5) - [35, 35, 20]
     q = g @ lean  # the same box, going on below its base as an outline shape does
@@ -181,8 +182,10 @@ def test_coverage_warning_finds_the_gap():
         a = np.radians(az)
         c = np.array([500 * np.sin(a), -500 * np.cos(a), 200])
         cams.append(look_at(c, np.zeros(3)))
-    w = mesh.coverage_warning(cams, np.zeros(3))
-    assert w and "back-left" in w
+    degrees, w = mesh.coverage_warning(cams, np.zeros(3))
+    assert degrees < mesh.HALF and "back-left" in w and w.startswith("Few")
+    degrees, w = mesh.coverage_warning(cams[:15], np.zeros(3))
+    assert degrees >= mesh.HALF and "only a guess" in w
 
 
 def test_free_space_opens_a_bowl_but_one_bad_point_cannot_tunnel():

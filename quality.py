@@ -15,12 +15,15 @@ import mesh
 GOOD, USABLE, FAILED = "good", "usable", "failed"
 TEST_PHOTOS = 12
 SIDE = 320  # px, long side of the item where it is compared (whatever its size in the photo)
+THIN = 39  # px there: parts thinner than this (a mouse's cable) may be missing without the whole model being called failed
 SAME = 0.6  # match (-1..1) from which two photos show the same thing
 # (failed below, good from), set with tests/score_scans.py: good builds against bad ones and models damaged on purpose
 FIT = (0.4, 0.7)
 NOTHING_FITS = 0.2
 OUTLINE = (0.75, 0.87)
 CLOSED = (0.85, 0.94)  # 1 - hole
+TOO_BIG = 1.25  # times the box the item had during the scan, both ways: background was built too
+TOO_LOW = 0.88  # of that box's height: a part is missing (good models: 0.94 and up)
 
 
 def _surface(verts, faces, n: int = 400_000) -> np.ndarray:
@@ -59,12 +62,13 @@ def _match(a, b, inside, win: int = 11) -> np.ndarray:
     return np.where(inside & (n > 0.5 * win * win) & (va > 25), z, np.nan)  # va: about 5 grey levels of detail
 
 
-def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
+def photo_fit(verts, faces, cams, get_image, masks=None, boxes=None) -> dict:
     """cams: [(R, t) or None] per photo; get_image(i) -> (picture, K); masks: cut-outs (any size) or None per photo.
     Over TEST_PHOTOS spread around the item: "fit" = share of the item's surface that looks the same from the neighbouring photos
-    (median photo), "worst" = that of the 20 % worst photos, "outline" = overlap of the model's outline with the cut-outs,
+    (median photo), "worst" = that of the 20 % worst photos, "outline" = overlap of the model's outline with the cut-outs, "body" = the same without thin parts such as a cable,
     "checked" = share of the surface with enough detail to compare, "hole" = share of the item where the photos look straight through
-    the model. None = could not be measured."""
+    the model, "size" = the model's (width, height) in the photos compared with the item's box there (boxes: (x, y, w, h) per photo, from
+    the scan; the build does not make them, so they also show a part that every cut-out lacks). None = could not be measured."""
     placed = [i for i, c in enumerate(cams) if c is not None]
     pts = _surface(np.asarray(verts, float), np.asarray(faces))
     centre = (pts.max(0) + pts.min(0)) / 2
@@ -100,7 +104,8 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
             cache[i] = small, k, _depth(pts, *cams[i], k, *small.shape[::-1]), mask
         return cache[i]
 
-    fit, checked, outline, hole = [], [], [], []
+    fit, checked, outline, body, hole, size = [], [], [], [], [], []
+    no_thin = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (THIN, THIN))
     for i in placed[:: max(1, round(len(placed) / TEST_PHOTOS))]:
         if view(i) is None:
             if get_image(i)[0] is not None:
@@ -108,6 +113,10 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
             continue
         img, k, dep, mask = view(i)
         h, w = img.shape
+        if boxes is not None and boxes[i] is not None and np.isfinite(dep).any():
+            full, k_full = get_image(i)
+            uv = np.clip(mesh.project(pts[::40], *cams[i], k_full)[0], 0, full.shape[1::-1])  # a box ends at the photo's edge too
+            size.append(np.ptp(np.percentile(uv, [0.5, 99.5], axis=0), axis=0) / boxes[i][2:])
         ys, xs = np.nonzero(np.isfinite(dep))
         if len(xs) < 200:
             fit.append(0.0), checked.append(0.0)
@@ -136,14 +145,17 @@ def photo_fit(verts, faces, cams, get_image, masks=None) -> dict:
         if mask is not None:
             shown = np.isfinite(dep)
             outline.append((mask & shown).sum() / max((mask | shown).sum(), 1))
+            thick = [cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN, no_thin) > 0 for m in (mask, shown)]
+            body.append((thick[0] & thick[1]).sum() / max((thick[0] | thick[1]).sum(), 1))
             inside = cv2.erode(mask.astype(np.uint8), np.ones((17, 17), np.uint8), borderValue=1) > 0  # well inside the item, not at its edge
             hole.append((inside & ~shown).sum() / max(mask.sum(), 1))
     mid = lambda v, q=50: round(float(np.percentile(v, q)), 3) if v else None  # noqa: E731
-    return {"fit": mid(fit), "worst": mid(fit, 20), "outline": mid(outline), "checked": mid(checked), "tested": len(fit),
-            "hole": round(float(np.sort(hole)[-2]), 3) if len(hole) > 1 else None}  # the 2nd worst photo: one bad cut-out is no hole
+    return {"fit": mid(fit), "worst": mid(fit, 20), "outline": mid(outline), "body": mid(body), "checked": mid(checked), "tested": len(fit),
+            "hole": round(float(np.sort(hole)[-2]), 3) if len(hole) > 1 else None,  # the 2nd worst photo: one bad cut-out is no hole
+            "size": [round(float(v), 2) for v in np.median(size, axis=0)] if len(size) >= 5 else None}
 
 
-def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = None) -> dict:
+def verdict(fit: dict, used: int, total: int, outlines: int, gap: tuple[int, str | None] = (0, None)) -> dict:
     """{"status": good / usable / failed, "problems": [what is wrong and what to do]}. fit: from photo_fit; used of total photos
     were placed, `outlines` of them have a cut-out; gap: mesh.coverage_warning."""
     bad, weak = [], []
@@ -156,13 +168,23 @@ def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = N
           "put it on the mat or on something with a pattern.")
     judge(outlines / max(used, 1), 0.5, 0.7, f"The item could be cut out of its background in only {outlines} of {used} photos. Use a plain background in a "
           "colour different from the item, in even light.")
-    judge(fit["outline"], *OUTLINE, "The model's outline differs from the photos: a part is missing, or some background was built with it. Scan again with "
-          "more photos from low and high up, and nothing else touching the item.")
+    thin_only = (fit.get("body") or 0) >= OUTLINE[0]  # a cable is missing, the item itself is fine
+    judge(fit["outline"], 0 if thin_only else OUTLINE[0], OUTLINE[1], "The model's outline differs from the photos: a part is missing (often a thin one, "
+          "such as a cable), or some background was built with it. Scan again with more photos from low and high up, and nothing else touching the item.")
     judge(None if fit["hole"] is None else 1 - fit["hole"], *CLOSED, "The model has a hole where the photos show the item. Scan again with more photos "
           "that look into that place, for example from above.")
+    if fit.get("size") and min(fit["size"]) > TOO_BIG:
+        bad.append("The model is much larger than the item was during the scan: some background was built with it. Scan again with nothing else near "
+                   "the item, and walk all the way round.")
+    elif fit.get("size") and min(fit["size"]) < 0.5:
+        bad.append("More than half of the item is missing: thin or moving parts, such as leaves, are cut away when the photos don't agree on them. "
+                   "Keep the item completely still and scan again in small steps.")
+    elif fit.get("size") and fit["size"][1] < TOO_LOW:
+        weak.append("The model is less high than the item was during the scan: a plain or see-through part, such as a lid, may be missing. "
+                    "Compare it with the real item.")
     if fit["fit"] is not None and fit["fit"] < FIT[1]:
         # through a wire mesh or glass the photos never match, however right the shape: alone it only fails a model when nearly nothing fits
-        if fit["fit"] < NOTHING_FITS or (fit["fit"] < FIT[0] and (bad or fit["outline"] is None or fit["outline"] < 0.85)):
+        if fit["fit"] < NOTHING_FITS or (fit["fit"] < FIT[0] and (bad or weak or fit["outline"] is None)):
             bad.append("The model does not match the photos. That happens when the item or the light moved, or with shiny or see-through parts. "
                        "Keep both still, dust shiny parts with washable matte spray or powder if that is safe, and scan again.")
         else:
@@ -170,8 +192,8 @@ def verdict(fit: dict, used: int, total: int, outlines: int, gap: str | None = N
                         "or where it shines: the model is solid there, with the picture painted on. Compare it with the real item.")
     if fit["fit"] is not None and not bad and not weak and fit["worst"] < FIT[0]:
         weak.append("One side of the model does not match the photos. Turn the model to find it, then scan that side again.")
-    if gap:
-        weak.append(gap)
+    if gap[1]:
+        (bad if gap[0] >= mesh.HALF else weak).append(gap[1])
     if not bad and (fit["fit"] is None or fit["checked"] < 0.1):
         weak.append("The item is too plain to check the model against the photos. Compare it with the real item yourself.")
     return {"status": FAILED if bad else USABLE if weak else GOOD, "problems": bad + weak, **fit}
