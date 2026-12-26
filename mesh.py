@@ -199,28 +199,27 @@ MARGIN = 0.06  # of the item's size in the photo: how far outside the rough shap
 MIN_FIT = 0.6
 
 
-def rough_outlines(masks, cams, ks, lo, hi) -> dict | None:
-    """{photo: outline of the coarse shape that most outlines agree on}, None when they agree on nothing."""
+def rough_outlines(masks, cams, ks, lo, hi, sizes: dict | None = None, tol_share: float = 0.2) -> dict | None:
+    """{photo: outline of the coarse shape that most outlines agree on}, None when they agree on nothing.
+    sizes: {photo: (width, height)} to draw it in, instead of the photos that have an outline."""
     from scipy.ndimage import binary_erosion
 
-    occ, origin, v = carve(masks, cams, ks, lo, hi, 96, tol_share=0.2)
+    occ, origin, v = carve(masks, cams, ks, lo, hi, 96, tol_share=tol_share)
     if occ.sum() < 50:
         return None
     pts = origin + (np.argwhere(occ & ~binary_erosion(occ)) + 0.5) * v
     out = {}
-    for i, m in enumerate(masks):
-        if m is None:
-            continue
+    for i, (w, h) in (sizes or {i: m.shape[::-1] for i, m in enumerate(masks) if m is not None}).items():
         uv, z = project(pts, *cams[i], ks[i])
         if np.any(z <= 0):
             return None
         s = min(1.0, 2 * float(np.median(z)) / (v * ks[i][0, 0]))  # one voxel = 2 pixels: the drawn points leave no gaps
-        small = np.zeros((int(np.ceil(m.shape[0] * s)), int(np.ceil(m.shape[1] * s))), np.uint8)
+        small = np.zeros((int(np.ceil(h * s)), int(np.ceil(w * s))), np.uint8)
         q = np.floor(uv * s).astype(int)
         q = q[(q >= 0).all(1) & (q[:, 0] < small.shape[1]) & (q[:, 1] < small.shape[0])]
         small[q[:, 1], q[:, 0]] = 255
         small = cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        out[i] = np.where(cv2.resize(small, m.shape[::-1], interpolation=cv2.INTER_LINEAR) > 127, 255, 0).astype(np.uint8)
+        out[i] = np.where(cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR) > 127, 255, 0).astype(np.uint8)
     return out
 
 
