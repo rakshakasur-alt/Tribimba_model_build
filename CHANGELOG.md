@@ -16,11 +16,12 @@
   photos are used, it was 845.
 - The cut-out no longer drops lids or adds the cloth: it uses the box the phone drew round the item, picks among the AI's
   answers the one that fits the other photos and that the AI is sure of, and keeps openings where the table shows through
-  (handles, cable loops, a headphones' band). A box that holds only a part of the item in one photo no longer cuts a corner off.
+  (handles, cable loops, a headphones' band). A box that holds only a part of the item in one photo no longer cuts a corner off, and
+  neither does the phone's white frame when the item reaches past it.
 - A cloth that hangs down round a stool is recognised as the table, so the model ends flat there instead of in rags.
 - Without a graphics card the AI cuts out 30 photos spread round the item and the shape gives the outlines of the rest. The
-  AI needs less than half of the memory it did. As on a PC with 4 cores and no graphics card, Normal takes 30 % less time
-  over 17 scans (2 to 5 minutes each) and never more than 1.5 GB of memory, it was up to 3.2 GB.
+  AI needs less than half of the memory it did. As on a PC with 4 cores and no graphics card, Normal takes 40 % less time
+  over 17 scans (2 to 4.5 minutes each) and never more than 1.5 GB of memory, it was up to 3.2 GB.
 - Boxes on a table are measured along their sides, not across their corners.
 - An honest verdict: a model built from one side only, with more than half of the item missing or much larger than the item in
   the photos, is **Failed**. A missing cable no longer fails a good model; the app says that it is missing.

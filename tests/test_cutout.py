@@ -137,6 +137,30 @@ def test_a_box_around_only_a_part_cuts_nothing_off_the_others(scene):
     assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
 
 
+def test_where_the_phone_stopped_looking_the_other_photos_decide(scene):
+    """Real tub from above: its base reached out of the phone's white frame, the live boxes ended on that frame, and with them the
+    outlines: the model's base was torn off."""
+    images, cams, ks, _ = scene
+    cloth = np.random.default_rng(0).uniform([-2, -2, -1.1], [2, 2, -1], (500, 3))
+    boxes, frame_end = [cv2.boundingRect(_ball(*c, 1.0)) for c in cams], 0.65
+    low = K.copy()
+    low[1, 2] += 0.5 * H * (1 + frame_end) - (boxes[0][1] + 0.88 * boxes[0][3])  # the item a bit lower, so the frame cuts its base off
+    images, ks, whole = list(images), list(ks), {}
+    for i in (2, 9, 12):
+        ks[i] = low
+        shift = np.float32([[1, 0, 0], [0, 1, low[1, 2] - K[1, 2]]])
+        images[i] = cv2.warpAffine(images[i], shift, (W, H), borderValue=(90, 90, 90))
+        whole[i] = (images[i][..., 2] > 200).astype(np.uint8)
+        x, y, w, h = cv2.boundingRect(whole[i])
+        boxes[i] = x, y, w, int(0.5 * H * (1 + frame_end)) - y
+        assert 0.8 * h < boxes[i][3] < 0.93 * h and cutout._open_sides(boxes[i], (W, H)).tolist() == [False, False, False, True]
+
+        images[i][y + boxes[i][3]:, :, 2] = 90  # what the model answers ends there too, whatever box it is asked with
+    masks, _, _ = cutout.make_masks(Fake(), images, cams, ks, cloth, cloth, floor=False, boxes=boxes)
+    for i, m in whole.items():
+        assert cutout._iou(masks[i], m) > 0.93
+
+
 def test_the_answer_the_model_is_sure_of(scene):
     """Real headphones: with the cloth inside their loop they fill the box just as well, but the model itself had doubts."""
     images, cams, ks, _ = scene

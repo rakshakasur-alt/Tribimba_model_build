@@ -23,7 +23,7 @@ NOTHING_FITS = 0.2
 OUTLINE = (0.75, 0.87)
 CLOSED = (0.85, 0.94)  # 1 - hole
 TOO_BIG = 1.25  # times the box the item had during the scan, both ways: background was built too
-TOO_LOW = 0.88  # of that box's height: a part is missing (good models: 0.94 and up)
+TOO_LOW = 0.9  # of that box's height: a part is missing (a real mug without its handle: 0.88; complete models: 0.93 and up)
 
 
 def _surface(verts, faces, n: int = 400_000) -> np.ndarray:

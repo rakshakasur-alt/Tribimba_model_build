@@ -56,7 +56,7 @@ log = logging.getLogger("main")
 import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
-ALGO = 20  # bump when a stage changes its results, so old caches are rebuilt
+ALGO = 21  # bump when a stage changes its results, so old caches are rebuilt
 MESH_ALGO = 10
 
 

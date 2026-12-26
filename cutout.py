@@ -17,6 +17,7 @@ from scipy.spatial import cKDTree
 import mesh
 import power
 import syscheck
+import track
 
 log = logging.getLogger(__name__)
 SOURCE = "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/b9034919d2d898944252ac8984061e0efa48ed21/onnx/"
@@ -200,6 +201,15 @@ def _item(points, obj_pts, cams, ks, sizes, boxes, floor):
     return core, np.vstack(space)
 
 
+def _open_sides(box, size) -> np.ndarray:
+    """(left, top, right, bottom): does the live tracker's box end on the phone's white frame there? It looks for the item inside
+    that frame, so this may be where it stopped looking, not where the item ends."""
+    (x, y, w, h), (pw, ph) = box, size
+    gaps = np.array([x / pw, y / ph, 1 - (x + w) / pw, 1 - (y + h) / ph])
+    edges = np.array([(1 - f) / 2 for f in (*track.GUIDE.values(), 0.98)])  # 0.98: its second look, in the whole picture
+    return (np.abs(gaps[:, None] - edges) < 0.01).any(1)
+
+
 def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, boxes=None, progress=None):
     """Like mesh.make_masks: (masks, lo, hi), or None when there is too little to go by. floor: the item stands on Z = 0."""
     sizes = [im.shape[1::-1] for im in images]
@@ -275,6 +285,7 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
 
     placed = [i for i, c in enumerate(cams) if c is not None]
     masks: list = [None] * len(images)
+    ends = {i: _open_sides(boxes[i], sizes[i]) for i in placed if boxes and boxes[i] is not None}
     kept: dict = {}  # photo: every answer about it (1 bit per pixel) and how sure the model was
     ask = placed if model.gpu else _spread(cams, placed, ASK)
     for n, i in enumerate(ask, 1):
@@ -289,7 +300,10 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
         if rough is None:
             return None
         def inside(i, pad):
-            (x0, y0), (x1, y1) = np.maximum(limits(i, pad)[:2], 0).astype(int)
+            a, b, own = limits(i, pad)
+            if own:
+                a, b = np.where(ends[i][:2], 0, a), np.where(ends[i][2:], sizes[i], b)
+            (x0, y0), (x1, y1) = np.maximum([a, b], 0).astype(int)
             m = np.zeros_like(rough[i])
             m[y0:y1, x0:x1] = rough[i][y0:y1, x0:x1]
             return m
@@ -300,6 +314,12 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
         rough = {i: m if i in short else inside(i, 0.25) for i, m in rough.items()}  # room for a lid that this photo's box misses
         fit = {i: _iou(masks[i], m) for i, m in rough.items()}
         if last:
+            for i in [i for i in rough if i in ends and ends[i].any()]:  # past the white frame this photo's box, and so its outline, says
+                x, y, w, h = boxes[i]  # nothing: there the others do. The outline follows the box's side only roughly, so from 5 % inside it
+                left, top, right, bottom = ends[i]
+                own = np.zeros_like(rough[i], bool)
+                own[int(y + 0.05 * h) if top else 0:int(y + 0.95 * h) if bottom else None, int(x + 0.05 * w) if left else 0:int(x + 0.95 * w) if right else None] = True
+                masks[i] = np.where(own, masks[i], masks[i] | rough[i])
             break
         for i in [i for i in kept if i in fit and fit[i] < 0.95]:
             c0, c1, answers, sure = kept[i]
