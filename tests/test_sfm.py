@@ -186,6 +186,75 @@ def test_headings_from_a_restarted_compass_are_brought_together():
     assert all(o["heading"] is not None for o in sfm.align_compass(blank, [k] * len(cams), [{**m, "zero": 5.0} for m in meta]))
 
 
+def phone_sensors(cams):
+    """What a phone at these cameras would report: (heading, elevation)."""
+    return [(float(np.degrees(np.arctan2(-r[2][0], r[2][1])) % 360), float(np.degrees(np.arcsin(-r[2][2])))) for r, _ in cams]
+
+
+def two_groups(link, boxes=None):
+    """Photos of the two halves of a ring share nothing, but for 60 spots that only the two photos beside the gap see."""
+    pts, cams, feats, k = make_scene()
+    cams, feats = cams[:32], feats[:32]
+    left = [i for i in range(32) if i % 16 < 8]
+    right = [i for i in range(32) if i % 16 >= 8]
+    matches = {}
+    for g, seen in ((left, np.arange(270)), (right, np.arange(270, 540))):
+        for a, i in enumerate(g):
+            for j in g[a + 1:a + 10]:
+                matches[i, j] = np.stack([seen] * 2, 1)
+    matches[7, 8] = np.stack([np.arange(540, 600), link(np.arange(540, 600))], 1)
+    rec = sfm.Reconstruction(sfm.build_tracks(feats, matches), [k] * 32, [(1280, 720)] * 32, refine_focal=False, sensors=phone_sensors(cams),
+                             boxes=boxes and boxes(cams, k, right))
+    rec.run(matches)
+    return rec, cams, left, right
+
+
+def item_boxes(shift):
+    """The tracker's box around the item in each photo; in the right half, `shift` boxes beside it."""
+    def of(cams, k, right):
+        out = []
+        for i, (r, t) in enumerate(cams):
+            p = k @ (r @ np.array([0, 0, 60.0]) + t)
+            size = 100 * k[0, 0] / p[2]
+            out.append((p[0] / p[2] - size / 2 + shift * size * (i in right), p[1] / p[2] - size / 2, size, size))
+        return out
+    return of
+
+
+def test_two_groups_of_photos_are_joined():
+    rec, cams, left, right = two_groups(lambda x: x)
+    assert len(rec.registered()) == 32 and not rec.apart and rec.reprojection_error() < 1.0
+    est = np.array([sfm._center(r, t) for r, t in zip(rec.R, rec.T)])
+    true = np.array([sfm._center(r, t) for r, t in cams])
+    size = [np.linalg.norm(c[left].mean(0) - c[right].mean(0)) / np.linalg.norm(c[left[0]] - c[left[4]]) for c in (est, true)]
+    assert abs(size[0] / size[1] - 1) < 0.03
+    size = [np.linalg.norm(c[right[0]] - c[right[4]]) / np.linalg.norm(c[left[0]] - c[left[4]]) for c in (est, true)]
+    assert abs(size[0] / size[1] - 1) < 0.03
+
+
+def test_groups_linked_by_wrong_matches_stay_apart():
+    rec, _, left, right = two_groups(lambda x: np.random.default_rng(0).permutation(x))
+    assert sorted(map(sorted, [rec.registered(), *rec.apart])) == [left, right]
+    assert rec.reprojection_error() < 1.0
+
+
+def test_groups_that_show_the_item_elsewhere_stay_apart():
+    """A real scan: five photos were joined one mug width beside the others, and the cut-out took the table for the mug."""
+    assert not two_groups(lambda x: x, item_boxes(0))[0].apart
+    assert len(two_groups(lambda x: x, item_boxes(1))[0].apart) == 1
+
+
+def test_matches_against_the_compass_are_dropped():
+    pts, cams, feats, k = make_scene()
+    desc = np.random.default_rng(1).integers(0, 256, (len(pts), 128)).astype(np.float32)
+    feats, n = [(xy, desc) for xy, _ in feats[:16]], 16
+    meta = [{"heading": h, "elevation": e, "order": i} for i, (h, e) in enumerate(phone_sensors(cams[:n]))]
+    good = sfm.match_photos(None, feats, [k] * n, meta)
+    assert len(good) >= n and all(len(m) > 500 for m in good.values())
+    feats[3] = feats[11]  # photo 3 shows a look-alike side: it fits its neighbours only turned another way
+    assert not any(3 in pair for pair in sfm.match_photos(None, feats, [k] * n, meta))
+
+
 def test_compass_starts():
     assert sfm.compass_starts([{"step": 1}, {"step": 2}, {"step": 1}, {"step": 3}]) == [0, 0, 1, 1]  # old scans: step went down
     assert sfm.compass_starts([{"step": 2}, {"step": 1, "zero": 1.0}, {"step": 2, "zero": 1.0}, {"step": 2, "zero": 2.0}]) == [0, 1, 1, 2]

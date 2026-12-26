@@ -38,6 +38,18 @@ def test_a_sagging_surface_is_the_floor_but_a_lid_is_not():
     assert sfm.floor_frame(np.vstack([lid, sides])) is None
 
 
+def test_a_cloth_that_hangs_down_all_round_is_the_floor():
+    """A real shoe on a stool: half of all points were on the hanging sides, and the top was taken for a lid."""
+    rng = np.random.default_rng(0)
+    top = np.column_stack([rng.uniform(-1, 1, (2600, 2)), rng.normal(0, 0.012, 2600)])
+    a, down = rng.uniform(-1, 1, 5000), rng.uniform(-1.5, -0.1, 5000)
+    side = np.where(rng.random(5000) < 0.5, 1, -1)
+    hang = np.where((rng.random(5000) < 0.5)[:, None], np.column_stack([a, side, down]), np.column_stack([side, a, down]))
+    shoe = rng.uniform([-0.7, -0.25, 0.05], [0.7, 0.25, 0.6], (2200, 3))
+    out = sfm.floor_frame(np.vstack([top, hang, shoe]))
+    assert out is not None and abs(np.median((top @ out[0].T + out[1])[:, 2])) < 0.02
+
+
 def test_the_bottom_inside_a_bowl_is_not_the_floor():
     """On a plain table no point lies outside the bowl: taking its own bottom for the table cut the base off."""
     rng = np.random.default_rng(0)

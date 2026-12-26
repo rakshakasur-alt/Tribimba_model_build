@@ -56,8 +56,8 @@ log = logging.getLogger("main")
 import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
-ALGO = 17  # bump when a stage changes its results, so old caches are rebuilt
-MESH_ALGO = 8  # bump when only steps 6-7 change: steps 1-5 stay cached
+ALGO = 20  # bump when a stage changes its results, so old caches are rebuilt
+MESH_ALGO = 10
 
 
 def _tty(a) -> bool:
@@ -516,6 +516,19 @@ def cmd_build(a) -> None:
     build(folder, a)
 
 
+def photo_check(names: list[str], headings, meta: list[dict], placed: set[str]) -> dict:
+    """After the cameras are solved: is anything missing that only more photos can fix? Asked while the item is still there.
+    "gap" = widest angle around the item without a usable photo, None without headings (imported photos: nan)."""
+    seen = sorted(float(h) for n, h, m in zip(names, headings, meta) if n in placed and h == h and (m.get("elevation") or 0) <= 75)
+    gap = round(max(b - a for a, b in zip(seen, [*seen[1:], seen[0] + 360]))) if seen else None
+    problems = []
+    if len(placed) < 0.8 * len(names):
+        problems.append(f"Only {len(placed)} of {len(names)} photos fit together. The others have too little in common with them.")
+    if gap is not None and gap >= 45:
+        problems.append(f"One side is missing: there is no usable photo over {gap}\u00b0 of the way around.")
+    return {"photos": len(names), "placed": len(placed), "gap": gap, "problems": problems, "unplaced": [n for n in names if n not in placed]}
+
+
 def build(folder: Path, a) -> dict:
     import cv2
     import numpy as np
@@ -663,11 +676,11 @@ def build(folder: Path, a) -> dict:
             head = z["head"]
             finish(3, t0, True)
         else:
+            (cache / "check.json").unlink(missing_ok=True)  # was about other photos
             how = {"ratio": P["ratio"], "min_inliers": P["min_inliers"], "ransac_px": P["ransac_px"], "checks": P["flann_checks"]}
             used = sfm.align_compass(feats, ks, used, _Span(prog, 0, 20), **how)
             head = np.array([np.nan if f.get("heading") is None else f["heading"] for f in used], float)
-            pairs = sfm.select_pairs(images, used)
-            matches = sfm.match_pairs(feats, ks, pairs, _Span(prog, 20, 85), **how)
+            matches = sfm.match_photos(images, feats, ks, used, _Span(prog, 20, 85), **how)
             extra = sfm.link_high(images, feats, ks, matches, used, _Span(prog, 85, 100), **how)
             if not matches:
                 raise UserError("No photos overlap enough. Take photos closer together (each should share most of its view with the next).")
@@ -688,15 +701,17 @@ def build(folder: Path, a) -> dict:
             reg_mask, Rs, Ts, ks = z["reg"], z["R"], z["T"], list(z["K"])
             points, rms = z["points"], float(z["rms"])
             obs_pt, obs_img = z["obs_pt"], z["obs_img"]
-            scale_source, align_info = str(z["source"]), json.loads(str(z["align"]))
+            scale_source, align_info, apart = str(z["source"]), json.loads(str(z["align"])), json.loads(str(z["apart"]))
             finish(4, t0, True)
         else:
             tracks = sfm.build_tracks(feats, matches, mat_obs)
             sensors = [None if np.isnan(h) else (float(h), f.get("elevation") or 0.0) for h, f in zip(head, used)]
             refine = {"auto": not fr["calibrated"], "on": True, "off": False}[P["refine_focal"]]
-            rec = sfm.Reconstruction(tracks, ks, sizes, refine_focal=refine, sensors=sensors, pnp_px=P["pnp_px"], pnp_iters=P["pnp_iters"])
+            rec = sfm.Reconstruction(tracks, ks, sizes, refine_focal=refine, sensors=sensors, pnp_px=P["pnp_px"], pnp_iters=P["pnp_iters"],
+                                     boxes=[f.get("box") and [v * s for v in f["box"]] for f, s in zip(used, to_build)])
             rec.run(matches, prog)
             reg = rec.registered()
+            atomic_write_json(cache / "check.json", photo_check(names, head, used, {names[i] for i in reg}))
             if len(reg) < 8:
                 raise UserError(f"Only {len(reg)} photos could be placed: the item may be too plain, shiny or dark. "
                                 "Add light, put something textured near it (the mat helps), and take photos closer together.")
@@ -722,8 +737,9 @@ def build(folder: Path, a) -> dict:
             ks = rec.ks
             points = rec.points[~np.isnan(rec.points[:, 0])]
             obs_pt, obs_img = rec.observations()
+            apart = rec.apart
             _cache_save(sfm_path, kstep(4), reg=reg_mask, R=Rs, T=Ts, K=np.array(ks), points=points, rms=np.array(rms), obs_pt=obs_pt, obs_img=obs_img,
-                        source=np.array(scale_source), align=np.array(json.dumps(align_info)))
+                        source=np.array(scale_source), align=np.array(json.dumps(align_info)), apart=np.array(json.dumps(apart)))
             tracks = rec = None
             finish(4, t0)
         feats = matches = None  # the camera solving was the last to need them (0.2-0.5 GB)
@@ -886,7 +902,9 @@ def build(folder: Path, a) -> dict:
         if scale_source == "none":
             warnings.append(NO_SIZE)
         rejected = list(scan.get("rejected", []))
-        rejected += [{"source": names[i], "reason": "could not be placed (item lost or too little overlap)"} for i in range(n_img) if cams[i] is None]
+        in_group = {i: len(g) for g in apart for i in g}
+        rejected += [{"source": names[i], "reason": f"fits {in_group[i] - 1} other photos, but there is a gap between them and the rest: take photos in between"
+                      if i in in_group else "could not be placed (item lost or too little overlap)"} for i in range(n_img) if cams[i] is None]
         rejected += [{"source": names[i], "reason": "item outline not found, or it does not fit the others"} for i in range(n_img) if cams[i] is not None and not has_outline[i]]
         report = {
             "app_version": __version__, "scan": folder.name, "date": time.strftime("%Y-%m-%d %H:%M"),
@@ -894,7 +912,7 @@ def build(folder: Path, a) -> dict:
             "size": {"width": round(float(ext[0]), 1), "depth": round(float(ext[1]), 1), "height": round(float(ext[2]), 1), "unit": unit},
             "detail_mm": round(float(voxel), 2) if scale_source != "none" else None,
             "scale": {"source": scale_source, **align_info}, "voxel": float(voxel),
-            "photos": {"used": n_used, "total": len(fmeta) + len(scan.get("rejected", [])), "rejected": rejected},
+            "photos": {"used": n_used, "total": len(fmeta) + len(scan.get("rejected", [])), "rejected": rejected, "groups": 1 + len(apart)},
             "calibrated": bool(fr["calibrated"]), "reprojection_px": round(rms, 2),
             "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "cutout": cut_by, "warnings": warnings, "edited_shape": edited,
             "params": {k: v for k, v in P.items() if v != params.default(k, a.quality)},

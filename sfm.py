@@ -7,6 +7,7 @@ and bundle adjustment (Levenberg-Marquardt on scipy sparse matrices) are ours. C
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -74,6 +75,13 @@ def _sensor_axes(heading, elevation) -> tuple[np.ndarray, np.ndarray]:
     return np.column_stack([-np.sin(h) * np.cos(e), np.cos(h) * np.cos(e), -np.sin(e)]), np.column_stack([np.cos(h), np.sin(h), 0 * h])
 
 
+def _off_compass(r: np.ndarray, a: dict, b: dict) -> np.ndarray:
+    """Rotation left over between the turn r from photo a to photo b and the one their sensors say (identity: they agree)."""
+    look, right = _sensor_axes([a["heading"], b["heading"]], [a.get("elevation") or 0.0, b.get("elevation") or 0.0])
+    si, sj = (np.column_stack([right[k], np.cross(look[k], right[k]), look[k]]) for k in (0, 1))  # camera -> sensors' world
+    return sj @ r @ si.T
+
+
 def compass_starts(frames_meta: list[dict]) -> list[int]:
     """Which compass start each photo's heading counts from: phones call another direction 0 after the page is reloaded.
     Scans from before "zero" was saved: reopening a scan began again at step 1, so the step going down gives it away."""
@@ -124,9 +132,7 @@ def _compass_turn(feats, ks, frames_meta, a: list[int], b: list[int], progress=N
                 n, r, _, _ = cv2.recoverPose(e[:3], x, y, np.eye(3), mask=mask)
             except cv2.error:  # degenerate pair
                 continue
-            look, right = _sensor_axes([head[i], head[j]], [elev[i], elev[j]])
-            si, sj = (np.column_stack([right[k], np.cross(look[k], right[k]), look[k]]) for k in (0, 1))  # camera -> sensors' world
-            g = sj @ r @ si.T
+            g = _off_compass(r, frames_meta[i], frames_meta[j])
             if g[2, 2] > np.cos(np.radians(20)):
                 out.append((np.arctan2(g[1, 0] - g[0, 1], g[0, 0] + g[1, 1]), n, j))
         return np.array(out, float).reshape(-1, 3).T
@@ -211,6 +217,80 @@ def match_pairs(feats, ks, pairs, progress=None, ratio: float = 0.8, min_inliers
         if progress:
             progress.update(100 * (n + 1) / len(pairs))
     return out
+
+
+NEAR_TURN = 40.0  # degrees of heading between two photos: farther apart they hardly share a side of the item
+OFF_COMPASS = 25.0  # degrees by which the turn between two photos may differ from the compass
+ENOUGH = 6  # strong links (100 matches) to other photos: with that many on both sides, comparing two photos adds only time
+
+
+def match_photos(images, feats, ks, frames_meta: list[dict], progress=None, ratio: float = 0.8, min_inliers: int = MIN_INLIERS,
+                 ransac_px: float = 1.5, checks: int = 48) -> dict[tuple[int, int], np.ndarray]:
+    """Matches between the photos of a scan. Where the compass says which photos look the same way, all of those are compared, and
+    less strictly: a true match on a pattern that repeats (a checked cloth) has many near-equals, and the strict test threw most of
+    them out. Matches that are wrong together would turn the camera another way than the compass says, so they are found out.
+    Photos without a heading, or looking straight down, are paired and matched by looks alone."""
+    clear = [m.get("heading") is not None and (m.get("elevation") or 0.0) <= 75 for m in frames_meta]
+    n = len(feats)
+    turn = lambda i, j: abs((frames_meta[i]["heading"] - frames_meta[j]["heading"] + 180) % 360 - 180)  # noqa: E731
+    near = sorted((turn(i, j), i, j) for i in range(n) for j in range(i + 1, n) if clear[i] and clear[j] and turn(i, j) <= NEAR_TURN)
+    rest = [] if all(clear) else [(i, j) for i, j in select_pairs(images, frames_meta) if not (clear[i] and clear[j])]
+    if len(near) < n:  # hardly any headings
+        return match_pairs(feats, ks, select_pairs(images, frames_meta), progress, ratio, min_inliers, ransac_px, checks)
+    out = match_pairs(feats, ks, rest, None, ratio, min_inliers, ransac_px, checks)
+    ratio, least = min(ratio + 0.1, 0.95), max(8, round(0.6 * min_inliers))
+
+    def fits_one_motion(i, j, m):  # OpenCV only: numpy's maths library crashes when threads call it at once
+        x, y = _normalise(feats[i][0][m[:, 0]], ks[i]), _normalise(feats[j][0][m[:, 1]], ks[j])
+        try:
+            e, mask = cv2.findEssentialMat(x, y, np.eye(3), ROBUST, 0.999, ransac_px * 2 / (ks[i][0, 0] + ks[j][0, 0]))
+            if e is None or mask is None or np.count_nonzero(mask) < least:
+                return None
+            in_front, r = cv2.recoverPose(e[:3], x, y, np.eye(3), mask=mask.copy())[:2]
+        except cv2.error:  # degenerate pair
+            return None
+        return (m[mask.ravel() > 0], r) if in_front else None
+
+    def take(k):
+        for (i, j), f in list(waiting.items())[:k]:
+            del waiting[i, j]
+            if (found := f.result()) is not None:
+                off = _off_compass(found[1], frames_meta[i], frames_meta[j])
+                if np.trace(off) >= 1 + 2 * np.cos(np.radians(OFF_COMPASS)):
+                    out[i, j] = found[0]
+                    strong[[i, j]] += len(found[0]) >= 100
+
+    waiting: dict = {}
+    strong = np.zeros(n, int)
+    with ThreadPoolExecutor(max(1, cv2.getNumThreads())) as ex:
+        for done, (_, i, j) in enumerate(near, 1):  # the most alike first
+            with power.Chunk(progress):
+                if min(len(feats[i][1]), len(feats[j][1])) >= 20 and min(strong[i], strong[j]) < ENOUGH:
+                    m = _match_exact(_root(feats[i][1]), _root(feats[j][1]), ratio)
+                    if len(m) >= least:
+                        waiting[i, j] = ex.submit(fits_one_motion, i, j, m)
+                take(len(waiting) - 32)  # keeps few in memory, and the progress honest
+            if progress:
+                progress.update(100 * done / len(near))
+        take(len(waiting))
+    return out
+
+
+def _root(desc: np.ndarray) -> np.ndarray:
+    """RootSIFT: compared this way, one strong edge no longer drowns out the rest of the spot."""
+    d = desc.astype(np.float32)
+    return np.sqrt(d / np.maximum(d.sum(1, keepdims=True), 1e-6))
+
+
+def _match_exact(a: np.ndarray, b: np.ndarray, ratio: float) -> np.ndarray:
+    """(index in a, index in b) of spots that are each other's best match, and clearly better than a's second best."""
+    s = a @ b.T  # cosine; squared distance = 2 - 2 s
+    row = np.arange(len(a))
+    best = s.argmax(1)
+    v1, top = s[row, best], s.max(0)
+    s[row, best] = -1
+    ok = (1 - v1 < ratio * ratio * (1 - s.max(1))) & (v1 >= top[best])
+    return np.column_stack([row[ok], best[ok]])
 
 
 def link_high(images, feats, ks, matches, frames_meta: list[dict], progress=None, **match) -> list[np.ndarray]:
@@ -304,7 +384,8 @@ def build_tracks(feats, matches, mat_obs: list[tuple[np.ndarray, np.ndarray]] | 
             hit = np.flatnonzero(lab_of_track == mat_label[cid])
             if len(hit):
                 track_mat[hit] = cid
-    return {"obs_track": obs_track, "obs_img": img, "obs_xy": node_xy[real].astype(np.float64), "track_mat": track_mat, "n_tracks": len(ul2)}
+    return {"obs_track": obs_track, "obs_img": img, "obs_xy": node_xy[real].astype(np.float64), "track_mat": track_mat,
+            "n_tracks": len(ul2), "feat_xy": [f[0] for f in feats]}
 
 
 # ---------------------------------------------------------------- geometry helpers
@@ -346,8 +427,10 @@ def _center(r, t):
 
 class Reconstruction:
     def __init__(self, tracks: dict, ks: list[np.ndarray], sizes: list[tuple[int, int]], refine_focal: bool,
-                 sensors: list[tuple[float, float] | None] | None = None, pnp_px: float = 4.0, pnp_iters: int = 300):
+                 sensors: list[tuple[float, float] | None] | None = None, pnp_px: float = 4.0, pnp_iters: int = 300,
+                 boxes: list | None = None):
         self.t = tracks
+        self.boxes = boxes or [None] * len(ks)  # (x, y, w, h) of the item in each photo, from the live tracker
         self.sensors = sensors or [None] * len(ks)  # phone (heading, elevation) per photo, degrees
         self.ks = [k.copy() for k in ks]
         self.sizes = sizes
@@ -359,6 +442,8 @@ class Reconstruction:
         self.points = np.full((tracks["n_tracks"], 3), np.nan)
         self.obs_ok = np.ones(len(tracks["obs_track"]), bool)
         self.by_img = [np.flatnonzero(tracks["obs_img"] == i) for i in range(self.n_img)]
+        self.anchored = False
+        self.apart: list[list[int]] = []  # groups of photos that fit together but could not be joined to the others
 
     # -- helpers
     def registered(self) -> list[int]:
@@ -490,18 +575,12 @@ class Reconstruction:
         """A look-alike side (a printed box) can place a photo facing the wrong way. The phone's sensors say where every
         photo looked: turn that picture onto the photos placed so far, and see if photo i looks the way it should.
         Photos without sensors, or looking straight down (no clear direction), are not checked."""
-        def views(js):
-            return _sensor_axes(*np.array([self.sensors[j] for j in js], float).T)
-
         clear = [j for j in range(self.n_img) if self.sensors[j] is not None and self.sensors[j][1] <= 75]
         placed = [j for j in clear if self.R[j] is not None]
         if i not in clear or not placed:
             return True
-        look, right = views(placed)
-        rs = np.array([self.R[j] for j in placed])
-        u, _, vt = np.linalg.svd(look.T @ rs[:, 2] + 0.3 * right.T @ rs[:, 0])
-        turn = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt  # solved directions -> the sensors' (Kabsch)
-        off = [float(np.degrees(np.arccos(np.clip(v[0] @ turn @ axis, -1, 1)))) for v, axis in zip(views([i]), (r[2], r[0]))]
+        turn = self._turn_to_sensors(placed)
+        off = [float(np.degrees(np.arccos(np.clip(v[0] @ turn @ axis, -1, 1)))) for v, axis in zip(self._views([i]), (r[2], r[0]))]
         ok = off[0] <= tol and off[1] <= 60  # the right-hand side too (looser: phones get tilted): from high up a quarter turn hardly moves the view
         if not ok:
             log.info("photo %d rejected: it looks %.0f deg away from where the phone's sensors say (sideways %.0f)", i, *off)
@@ -517,11 +596,18 @@ class Reconstruction:
             return float("nan")
         tr_used, tr_idx = np.unique(self.t["obs_track"][o], return_inverse=True)
         cam_of = np.array([cam_index[c] for c in self.t["obs_img"][o]])
-        n_cam, n_pt = len(reg), len(tr_used)
+        xy, pts, per_px = self.t["obs_xy"][o], self.points[tr_used], np.ones((len(o), 1))
+        boxed = [c for c in reg if self.boxes[c] is not None]
+        if self.anchored and len(boxed) >= 3:  # joined parts are weakly linked: the boxes' middles, showing one spot give or take 10 %, hold them
+            b = np.array([self.boxes[c] for c in boxed], float)
+            tr_idx, cam_of = np.r_[tr_idx, np.full(len(b), len(pts))], np.r_[cam_of, [cam_index[c] for c in boxed]]
+            xy, pts, per_px = np.vstack([xy, b[:, :2] + b[:, 2:] / 2]), np.vstack([pts, self._aim()[0]]), np.vstack([per_px, 10 / b[:, 3:]])
+        n_cam, n_pt = len(reg), len(pts)
         k = np.array([self.ks[c] for c in reg])[cam_of]
-        f0, cxy, xy = np.stack([k[:, 0, 0], k[:, 1, 1]], 1), k[:, :2, 2], self.t["obs_xy"][o]
-        rs, ts, pts, fs = np.array([self.R[c] for c in reg]), np.array([self.T[c] for c in reg]), self.points[tr_used], 1.0
-        m, nf = len(o), int(self.refine_focal)
+        f0, cxy = np.stack([k[:, 0, 0], k[:, 1, 1]], 1) * per_px, k[:, :2, 2] * per_px
+        xy = xy * per_px
+        rs, ts, fs = np.array([self.R[c] for c in reg]), np.array([self.T[c] for c in reg]), 1.0
+        m, nf = len(xy), int(self.refine_focal)
         n_par = 6 * (n_cam - 1) + nf  # the first camera stays where it is; the points are solved for separately (Schur complement)
         rows = np.arange(2 * m).reshape(m, 2, 1)
         moves = cam_of > 0
@@ -533,13 +619,14 @@ class Reconstruction:
 
         def cost(res):  # Huber: squared up to 2 px, straight beyond, so a wrong match can't pull a camera away
             a = np.abs(res)
-            return float(np.where(a <= 2, a * a, 4 * a - 4).sum()) / 2
+            return float(np.where((a <= 2) | plain, a * a, 4 * a - 4)[use].sum()) / 2
 
+        use, plain = np.ones(m, bool), False
         damp, best, fresh = 1e-4, cost(errors(rs, ts, pts, fs)), True
         for _ in range(max_nfev):  # Levenberg-Marquardt
             if fresh:
                 res, jw, jt, jx, jf = errors(rs, ts, pts, fs, True)
-                w = np.sqrt(np.minimum(1, 2 / np.maximum(np.abs(res), 1e-12)))[..., None]
+                w = (use[:, None] * (1.0 if plain else np.sqrt(np.minimum(1, 2 / np.maximum(np.abs(res), 1e-12)))) * np.ones((1, 2)))[..., None]
                 jc = np.concatenate([jw, jt], 2) * w
                 val, row, col = [jc[moves].ravel()], [np.broadcast_to(rows[moves], (len(cam_col), 2, 6)).ravel()], [np.broadcast_to(cam_col, (len(cam_col), 2, 6)).ravel()]
                 if nf:
@@ -568,18 +655,24 @@ class Reconstruction:
             c_new = cost(errors(*new))
             fresh = c_new < best  # worse (or nan): stay here and take a shorter step
             if fresh:
-                done = best - c_new < ftol * best
-                (rs, ts, pts, fs), best, damp = new, c_new, max(damp / 5, 1e-10)
-                if done:
+                gain = (best - c_new) / best
+                (rs, ts, pts, fs), best, damp = new, c_new, max(damp / 5, 1e-8)
+                if not plain and gain < 0.03:  # nearly there: plain least squares without the wrong matches, 10x fewer steps
+                    good = np.hypot(*errors(rs, ts, pts, fs).T) <= drop_px
+                    good &= np.bincount(tr_idx[good], minlength=n_pt)[tr_idx] >= 2
+                    if np.bincount(cam_of[good], minlength=n_cam).min() >= FEW:  # every photo is still held in place
+                        plain, use = True, good
+                        best = cost(errors(rs, ts, pts, fs))
+                elif gain < ftol:
                     break
             else:
                 damp *= 5
                 if damp > 1e8:
                     break
-        err = np.hypot(*errors(rs, ts, pts, fs).T)
+        err = np.hypot(*errors(rs, ts, pts, fs).T)[: len(o)]
         for c, r, t in zip(reg, rs, ts):
             self.R[c], self.T[c] = r, t
-        self.points[tr_used] = pts
+        self.points[tr_used] = pts[: len(tr_used)]
         if nf:
             for k in self.ks:
                 k[0, 0] *= fs
@@ -591,12 +684,19 @@ class Reconstruction:
         return float(np.sqrt(np.mean(err[err <= drop_px] ** 2))) if np.any(err <= drop_px) else float("nan")
 
     def run(self, matches, progress=None) -> float:
+        first_ks = [k.copy() for k in self.ks]
+        self.solve(matches, progress)
+        self.join_rest(matches, first_ks, progress)
+        self.bundle_adjust(max_nfev=100, ftol=1e-5)
+        return self.bundle_adjust(max_nfev=30, drop_px=2.0)  # final pass keeps only observations within 2 px
+
+    def solve(self, matches, progress=None) -> None:
         self.initialise(matches)
         self.bundle_adjust()
         self.grow(progress)
         for again in (True, False):
             self.triangulate_new()
-            self.bundle_adjust(max_nfev=200, ftol=1e-7)
+            self.bundle_adjust(max_nfev=100, ftol=1e-5)
             wrong = [i for i in self.registered() if not self.agrees_with_compass(i, self.R[i], 15)]  # pulled away by
             # look-alike matches; stricter now: in real scans the right ones end up within 11 degrees, the wrong one was 23 off
             for i in wrong:
@@ -607,7 +707,163 @@ class Reconstruction:
             # photos turned down while the solve was still rough get another chance now
             if not again or not self.grow(progress):
                 break
-        return self.bundle_adjust(max_nfev=30, drop_px=2.0)  # final pass keeps only observations within 2 px
+
+    # -- photos on the other side of a gap
+    def join_rest(self, matches, first_ks, progress=None) -> None:
+        """Photos left over because too few points reach across a gap: solve them on their own, then join all parts to the largest."""
+        parts, left = [], set(range(self.n_img)) - set(self.registered())
+        own_focal = self.refine_focal and len(self.registered()) < 8  # else what the first part found out, a small one can't
+        while len(left) >= 3:
+            part = Reconstruction(self.t, first_ks if own_focal else self.ks, self.sizes, own_focal, self.sensors, self.pnp_px, self.pnp_iters, self.boxes)
+            part.obs_ok = np.isin(self.t["obs_img"], list(left))
+            try:
+                part.solve({k: m for k, m in matches.items() if k[0] in left and k[1] in left})
+            except UserError:  # nothing more fits together
+                break
+            left -= set(part.registered())
+            if len(part.registered()) >= 3:
+                parts.append(part)
+        largest = max(parts, key=lambda p: len(p.registered()), default=self)
+        if len(largest.registered()) > len(self.registered()):
+            self._swap(largest)
+        parts.sort(key=lambda p: -len(p.registered()))
+        more = bool(parts)
+        while more:  # a part may only reach the largest by way of another one
+            joined = [p for p in parts if self._join(p, matches)]
+            parts = [p for p in parts if p not in joined]
+            more = bool(self.grow(progress) + len(joined)) and bool(parts)
+        self.apart = [g for p in parts if len(g := [i for i in p.registered() if self.R[i] is None]) >= 3]
+        for g in self.apart:
+            log.info("photos %s fit together, but could not be joined to the others", g)
+
+    def _swap(self, part: Reconstruction) -> None:
+        its_photos = np.isin(self.t["obs_img"], part.registered())
+        self.obs_ok, part.obs_ok = part.obs_ok | ~its_photos, self.obs_ok  # what a part has thrown out counts only for its own photos
+        for name in ("R", "T", "points", "ks"):
+            mine, its = getattr(self, name), getattr(part, name)
+            setattr(self, name, its)
+            setattr(part, name, mine)
+
+    def _views(self, js: list[int]) -> tuple[np.ndarray, np.ndarray]:
+        return _sensor_axes(*np.array([self.sensors[j] for j in js], float).T)
+
+    def _to_sensors(self) -> np.ndarray | None:
+        js = [j for j in self.registered() if self.sensors[j] is not None and self.sensors[j][1] <= 75]
+        return self._turn_to_sensors(js) if js else None
+
+    def _turn_to_sensors(self, js: list[int]) -> np.ndarray:
+        """Turn from the solved directions of photos js to those of the phone's sensors (Kabsch)."""
+        look, right = self._views(js)
+        rs = np.array([self.R[j] for j in js])
+        u, _, vt = np.linalg.svd(look.T @ rs[:, 2] + 0.3 * right.T @ rs[:, 0])
+        return u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
+
+    def _meet(self, imgs: list[int], xy: np.ndarray) -> np.ndarray:
+        """The spot where the lines of sight through xy (one per photo) come closest together; wrong ones count less and less."""
+        look = np.array([_normalise(p[None], self.ks[i])[0] for i, p in zip(imgs, xy)])
+        d = np.einsum("nji,nj->ni", np.array([self.R[i] for i in imgs]), np.column_stack([look, np.ones(len(imgs))]))
+        d /= np.linalg.norm(d, axis=1)[:, None]
+        c = np.array([_center(self.R[i], self.T[i]) for i in imgs])
+        side, w = np.eye(3) - d[:, :, None] * d[:, None, :], np.ones(len(imgs))
+        for _ in range(20):
+            spot = np.linalg.lstsq(np.einsum("n,nij->ij", w, side), np.einsum("n,nij,nj->i", w, side, c), rcond=None)[0]
+            w = 1 / np.maximum(np.linalg.norm(np.einsum("nij,nj->ni", side, spot - c), axis=1), 0.02 * np.median(np.linalg.norm(c - spot, axis=1)))
+        return spot
+
+    def _aim(self) -> tuple[np.ndarray, float, float]:
+        """The spot all placed photos show the item at, how high the item is there, and how well that spot is known (share of the
+        height). From the tracker's boxes, else from where the cameras point, with their usual distance as the height."""
+        reg = self.registered()
+        boxed = [i for i in reg if self.boxes[i] is not None]
+        if len(boxed) < 3:
+            spot = self._meet(reg, np.array([self.ks[i][:2, 2] for i in reg]))
+            return spot, float(np.median([np.linalg.norm(_center(self.R[i], self.T[i]) - spot) for i in reg])), 0.05
+        b = np.array([self.boxes[i] for i in boxed], float)
+        spot = self._meet(boxed, b[:, :2] + b[:, 2:] / 2)
+        return spot, float(np.median([self.boxes[i][3] * (self.R[i][2] @ spot + self.T[i][2]) / self.ks[i][1, 1] for i in boxed])), 0.1
+
+    def _shows_item_at(self, spot: np.ndarray, imgs: list[int]) -> bool:
+        """Do most of the photos imgs have their box around this spot?"""
+        off = []
+        for i in imgs:
+            if self.boxes[i] is not None:
+                x, y, w, h = self.boxes[i]
+                p = self.ks[i] @ (self.R[i] @ spot + self.T[i])
+                off.append(max(abs(p[0] / p[2] - x - w / 2) / w, abs(p[1] / p[2] - y - h / 2) / h) if p[2] > 0 else 1.0)
+        return not off or float(np.median(off)) < 0.25
+
+    def _join(self, part: Reconstruction, matches) -> bool:
+        """Bring another solved part into this one: its turn from the sensors and the matches across the gap, its place and size from
+        those matches (each says: the two lines of sight meet) and from both looking at the same item. Kept only if the matches
+        then really meet; otherwise nothing changes."""
+        a_turn, b_turn = self._to_sensors(), part._to_sensors()
+        if a_turn is None or b_turn is None:
+            return False
+        across = [(i, j, m) if self.R[i] is not None else (j, i, m[:, ::-1]) for (i, j), m in matches.items()
+                  if (self.R[i] is not None and part.R[j] is not None) or (self.R[j] is not None and part.R[i] is not None)]
+        q = a_turn.T @ b_turn
+        ways, rays = [], []
+        for i, j, m in across:
+            x, y = (_normalise(self.t["feat_xy"][k][m[:, c]], ks[k]) for c, (k, ks) in enumerate(((i, self.ks), (j, part.ks))))
+            try:
+                e, mask = cv2.findEssentialMat(x, y, np.eye(3), ROBUST, 0.999, 2 / self.ks[i][0, 0])
+                n, r = cv2.recoverPose(e[:3], x, y, np.eye(3), mask=mask)[:2]
+            except (cv2.error, TypeError):  # degenerate, or no motion found
+                continue
+            if n < FEW:
+                continue
+            way = self.R[i].T @ r.T @ part.R[j]
+            if np.trace(way.T @ q) > 1 + 2 * np.cos(np.radians(15)):
+                ways.append(len(m) * way)
+                rays.append((i, j, x, y))
+        if not ways:
+            return False
+        u, _, vt = np.linalg.svd(sum(ways))
+        q = u @ np.diag([1, 1, np.linalg.det(u @ vt)]) @ vt
+        (spot, size, known), (its_spot, its_size, _) = self._aim(), part._aim()
+        far = float(np.median([np.linalg.norm(_center(self.R[i], self.T[i]) - spot) for i in self.registered()]))
+        rows, rhs = [], []
+        for i, j, x, y in rays:
+            to = [np.column_stack([v, np.ones(len(v))]) @ rot for v, rot in ((x, self.R[i]), (y, part.R[j] @ q.T))]
+            n = np.cross(*(v / np.linalg.norm(v, axis=1)[:, None] for v in to)) * self.ks[i][0, 0] / far  # about pixels
+            rows.append(np.column_stack([n @ q @ _center(part.R[j], part.T[j]), n]))
+            rhs.append(n @ _center(self.R[i], self.T[i]))
+        n_seen = sum(map(len, rows))
+        near = 1 / (known * size)  # both parts show the same item, at one place and in one size (within 15 %)
+        rows += [near * np.column_stack([q @ its_spot, np.eye(3)]), [[its_size / size / 0.15, 0, 0, 0]]]
+        rhs += [near * spot, [1 / 0.15]]
+        rows, rhs, w = np.vstack(rows), np.concatenate(rhs), 1.0
+        for _ in range(30):  # a wrong match counts less and less
+            sol = np.linalg.lstsq(rows * np.sqrt(w)[:, None] if np.ndim(w) else rows, rhs * np.sqrt(w), rcond=None)[0]
+            w = 1 / np.maximum(np.abs(rows @ sol - rhs), 1)
+            w[n_seen:] = 1
+        if sol[0] <= 0:
+            return False
+        here = self.registered()
+        was, self.anchored = self.anchored, True
+        before = list(self.R), list(self.T), self.points.copy(), self.obs_ok.copy(), [k.copy() for k in self.ks]
+        group = part.registered()
+        part.transform(float(sol[0]), q, sol[1:])
+        for i in group:
+            self.R[i], self.T[i] = part.R[i], part.T[i]
+            self.obs_ok[self.by_img[i]] = part.obs_ok[self.by_img[i]]
+        fresh = np.isnan(self.points[:, 0])
+        self.points[fresh] = part.points[fresh]
+        for px in (40.0, 10.0, 4.0):  # the first guess is a few percent off
+            self.triangulate_new(max_err_px=px)
+            self.bundle_adjust(max_nfev=60, drop_px=px)
+        ok = self.obs_ok & ~np.isnan(self.points[self.t["obs_track"], 0])
+        in_part = np.isin(self.t["obs_img"], group)
+        both = np.zeros((2, self.t["n_tracks"]), bool)
+        for side, sel in zip(both, (in_part, ~in_part & np.isin(self.t["obs_img"], here))):
+            side[self.t["obs_track"][ok & sel]] = True
+        met, total = int((both[0] & both[1]).sum()), sum(len(m) for *_, m in across)
+        if (met >= max(12, 0.3 * total) and all(self.agrees_with_compass(i, self.R[i], 15) for i in group)
+                and self._shows_item_at(self._aim()[0], group) and self._shows_item_at(self._aim()[0], here)):
+            return True
+        self.R, self.T, self.points, self.obs_ok, self.ks = before
+        self.anchored = was
+        return False
 
     def grow(self, progress=None) -> int:
         """Place every photo that can be placed, best first; returns how many were."""
@@ -691,7 +947,7 @@ def floor_frame(points: np.ndarray, min_share: float = 0.15) -> tuple[np.ndarray
     if len(p) < 100:
         return None
     size = float(np.median(np.linalg.norm(p - np.median(p, axis=0), axis=1)))
-    # a sagging cloth or magazine is no plane: look again less strictly, but then most points must be above it (not a lid)
+    # a sagging cloth or magazine is no plane: look again less strictly, but then most points must be above it, or at least the item (not a lid)
     return _level_plane(p, 0.01 * size, min_share, 1.0) or _level_plane(p, 0.03 * size, min_share, 0.25)
 
 
@@ -714,7 +970,7 @@ def _level_plane(p: np.ndarray, tol: float, min_share: float, max_below: float) 
     n = np.linalg.svd(q - c, full_matrices=False)[2][2]  # the 3x3 part only: the full U would be (points x points)
     n = n if n[2] > 0 else -n
     height = (p - c) @ n
-    if np.mean(height < -tol) > max_below:
+    if np.mean(height < -tol) > max_below and np.mean(height > tol) < 0.1:  # a cloth may hang down all round, but then the item stands on it
         return None
     above = p[height > tol] @ (np.eye(3) - np.outer(n, n))
     if len(above) >= 50:  # a table reaches out from under the item; a level patch inside it is its own (the bottom of a bowl)
