@@ -28,7 +28,7 @@ FILES = {  # sha256
     "prompt_encoder_mask_decoder.onnx_data": "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47",
 }
 # for depth.py: made by tools/export_depth.py, one set of weights and a graph per picture size
-DEPTH_SOURCE = "https://github.com/rakshakasur-alt/photogrammetry/releases/download/models-1/"
+DEPTH_SOURCE = "https://raw.githubusercontent.com/rakshakasur-alt/photogrammetry/models-1/"  # a branch that holds only these files
 DEPTH_FILES = {
     "depth_anything_3_small_504.onnx": "8509d91a6e3b492d82bf1a97027072f8301f921433a4054249b0887210f99ddd",
     "depth_anything_3_small_392.onnx": "0b3e73008c4af8f73f9772b5011f00884dea98ea910d983cd9cdb2baf88f674e",
