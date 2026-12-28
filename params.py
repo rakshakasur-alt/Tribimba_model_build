@@ -37,7 +37,7 @@ PARAMS: dict[int, list[Param]] = {
         Param("pnp_px", "Camera placing tolerance (px)", 4.0, 0.5, 20.0, "PnP reprojection error allowed when adding a photo.", True),
         Param("pnp_iters", "Camera placing tries", 300, 50, 5000, "PnP RANSAC iterations per photo.", True)],
     5: [Param("cutout", "Cutting out", "auto", None, None, "auto: the AI model, on the graphics card if it can. processor: the AI model without the "
-              "graphics card. colour: by colour only (faster without a graphics card, but mixes up similar colours).", False, ("auto", "processor", "colour")),
+              "graphics card. colour: without any AI (faster without a graphics card, but rougher and mixes up colours).", False, ("auto", "processor", "colour")),
         Param("box_pad", "Box padding", 0.1, 0.0, 0.5, "Extra room around the item's box, as a share of its size."),
         Param("region_pad", "Region padding", 0.08, 0.0, 0.5, "Extra room around the item's 3D region.", True),
         Param("vote", "Inside-box vote share", 0.5, 0.1, 1.0, "A 3D point belongs to the item if it is inside the box in this share of photos.", True)],

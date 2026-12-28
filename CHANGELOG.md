@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Plain, shiny, see-through, thin and large items get their real shape. A second AI model (Depth Anything 3 Small, 95 MB) knows what
+  things look like where the photos show no detail to compare. It first finds what stands on the table, so the cut-out AI is told
+  exactly what to cut out, then it gives the form; real texture still gives the fine detail. A clear bottle has its base and cap, a
+  headphones' band and a mouse's cable are open loops, and a backpack comes out without the room behind it.
+- Photos from all sides are tied together through the table. The phone's tilt turns each photo into a view straight down on it, where
+  photos from far apart still match. Before, one side of an item could hang on the rest by 20 points and end up turned or too small
+  (a mug's torn handle, a jar's twisted lid), and photos were left out. The camera step is faster for it.
+- An item under a glass dome keeps both: what stands inside, and the glass as a see-through part of its own (in GLB and in the app;
+  the other formats hold the solid part).
+- The model's edges are pulled onto the outlines in the photos. How strictly the outlines carve is now chosen per scan, so the gap
+  under a mug's handle stays open, and a cable or stalk too thin for the smoothing is put back.
+- Both AI models are used on PCs with little free memory: 0.6 to 0.8 GB with a graphics card, 1.1 GB without. If there is less, the
+  report says so and the next build tries again, instead of keeping the rough shape.
 - Plain items get their photos: the app used to refuse photos with too little detail on the item and still said "Good".
   In a test with 20 items this left 5 with a single photo and others with gaps of 50° and more.
 - The progress ring can always be finished. Before, a part of it could stay empty however often you walked around.

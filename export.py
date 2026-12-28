@@ -74,6 +74,19 @@ def _textured(model, rot, scale):
     return m
 
 
+def _glb(model) -> bytes:
+    """GLB: the only format that gets the see-through part (a glass dome) as well.
+    shortcut: the others hold just the solid one, OBJ and USDZ could carry it as a second material."""
+    import trimesh
+
+    parts = [_textured(model, Z_TO_Y, 0.001)]
+    if len(model["glass_faces"]):
+        clear = trimesh.visual.material.PBRMaterial(baseColorFactor=[225, 235, 240, 60], alphaMode="BLEND", doubleSided=True, metallicFactor=0.0, roughnessFactor=0.1)
+        parts.append(trimesh.Trimesh(model["glass_verts"] @ Z_TO_Y.T * 0.001, model["glass_faces"], process=False,
+                                     visual=trimesh.visual.TextureVisuals(uv=np.zeros((len(model["glass_verts"]), 2)), material=clear)))
+    return trimesh.Scene(parts).export(file_type="glb", include_normals=True)
+
+
 def _plain(model, colours: bool):
     import trimesh
 
@@ -104,7 +117,7 @@ def export(model: dict, formats: list[str], out_dir: Path, base: str = "model", 
         elif f == "3mf":
             data = _plain(model, False).export(file_type="3mf")
         elif f == "glb":
-            data = _textured(model, Z_TO_Y, 0.001).export(file_type="glb", include_normals=True)
+            data = _glb(model)
         elif f == "obj":
             from trimesh.exchange.obj import export_obj
 
@@ -178,8 +191,7 @@ def _write_usdz(model: dict, path: Path) -> Path:
 
 def preview_glb(model: dict) -> bytes:
     """Textured GLB for the in-app 3D preview (always written to the scan cache)."""
-    buf = _textured(model, Z_TO_Y, 0.001).export(file_type="glb", include_normals=True)
-    return buf if isinstance(buf, bytes) else io.BytesIO(buf).getvalue()
+    return _glb(model)
 
 
 def save_model(model: dict, path: Path) -> None:
@@ -187,7 +199,7 @@ def save_model(model: dict, path: Path) -> None:
     import cv2
 
     buf = io.BytesIO()
-    np.savez_compressed(buf, **{k: model[k] for k in ("verts", "faces", "vcol", "uv_verts", "uv_faces", "uvs")},
+    np.savez_compressed(buf, **{k: model[k] for k in ("verts", "faces", "vcol", "uv_verts", "uv_faces", "uvs", "glass_verts", "glass_faces")},
                         texture_png=np.frombuffer(cv2.imencode(".png", model["texture"])[1].tobytes(), np.uint8),
                         scaled=np.array(model.get("scaled", True)), key=np.array(model.get("key", "")))
     atomic_write_bytes(path, buf.getvalue())
@@ -200,6 +212,8 @@ def load_model(path: Path) -> dict:
         raise UserError("This scan has no built model yet. Build it first.")
     z = np.load(path, allow_pickle=False)  # never unpickle: a cache file could have been tampered with
     m = {k: z[k] for k in ("verts", "faces", "vcol", "uv_verts", "uv_faces", "uvs")}
+    m.update({"glass_verts": z["glass_verts"], "glass_faces": z["glass_faces"]} if "glass_verts" in z.files
+             else {"glass_verts": np.zeros((0, 3)), "glass_faces": np.zeros((0, 3), int)})  # built before there was glass
     m["texture"] = cv2.imdecode(z["texture_png"], cv2.IMREAD_COLOR)
     m["scaled"] = bool(z["scaled"])
     m["key"] = str(z["key"]) if "key" in z.files else ""

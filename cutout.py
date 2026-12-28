@@ -27,8 +27,17 @@ FILES = {  # sha256
     "prompt_encoder_mask_decoder.onnx": "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf",
     "prompt_encoder_mask_decoder.onnx_data": "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47",
 }
+# for depth.py: made by tools/export_depth.py, one set of weights and a graph per picture size
+DEPTH_SOURCE = "https://github.com/rakshakasur-alt/photogrammetry/releases/download/models-1/"
+DEPTH_FILES = {
+    "depth_anything_3_small_504.onnx": "8509d91a6e3b492d82bf1a97027072f8301f921433a4054249b0887210f99ddd",
+    "depth_anything_3_small_392.onnx": "0b3e73008c4af8f73f9772b5011f00884dea98ea910d983cd9cdb2baf88f674e",
+    "depth_anything_3_small.onnx_data": "35809ba7986d2a73fdcde4849921cf176ca4276011316516598e00bf0c6e974d",
+}
 SIDE = 1024  # px, what the model looks at
 ASK = 30  # photos: without a graphics card the model looks at no more than this many, spread around the item
+NO_AI = "colour, the AI model could not run"
+NEEDS = 0.6, 1.1  # GB of free memory, with and without a graphics card (measured: 0.45 and 0.9)
 SURE = 0.8  # overlap with the shape the photos agree on, from which an outline is right
 
 
@@ -41,16 +50,31 @@ def fetch() -> None:
     import urllib.request
 
     folder().mkdir(exist_ok=True)
-    for name, sha in FILES.items():
+    for name, sha, source in [(n, s, SOURCE) for n, s in FILES.items()] + [(n, s, DEPTH_SOURCE) for n, s in DEPTH_FILES.items()]:
         f = folder() / name
         if f.exists() and hashlib.sha256(f.read_bytes()).hexdigest() == sha:
             continue
         print("Downloading", name, flush=True)
-        with urllib.request.urlopen(SOURCE + name, timeout=60) as r:
+        with urllib.request.urlopen(source + name, timeout=60) as r:
             data = r.read()
         if hashlib.sha256(data).hexdigest() != sha:
             raise SystemExit(f"{name}: wrong checksum, not saved.")
         f.write_bytes(data)
+
+
+def session(ort, name: str, gpu: bool):
+    """A model file, ready to run on the graphics card or the processor."""
+    o = ort.SessionOptions()
+    o.intra_op_num_threads = max(1, cv2.getNumThreads())  # the power mode's
+    o.enable_mem_pattern = not gpu  # DirectML needs it off
+    o.enable_cpu_mem_arena = False  # 0.9 GB at most instead of 2.3, and no slower
+    return ort.InferenceSession(str(folder() / name), o, providers=["DmlExecutionProvider"] * gpu + ["CPUExecutionProvider"])
+
+
+def normalised(img: np.ndarray) -> np.ndarray:
+    """A photo the way the models were trained on (3 x height x width)."""
+    x = (cv2.cvtColor(img, cv2.COLOR_BGR2RGB) / 255 - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    return x.astype(np.float32).transpose(2, 0, 1)
 
 
 class Model:
@@ -62,21 +86,13 @@ class Model:
         self._open()
 
     def _open(self) -> None:
-        def session(name, gpu):
-            o = self.ort.SessionOptions()
-            o.intra_op_num_threads = max(1, cv2.getNumThreads())  # the power mode's
-            o.enable_mem_pattern = not gpu  # DirectML needs it off
-            o.enable_cpu_mem_arena = False  # 0.9 GB at most instead of 2.3, and no slower
-            return self.ort.InferenceSession(str(folder() / name), o, providers=["DmlExecutionProvider"] * gpu + ["CPUExecutionProvider"])
-
-        self.encoder = session("vision_encoder.onnx", self.gpu)
-        self.decoder = session("prompt_encoder_mask_decoder.onnx", False)  # 0.05 s on the processor
+        self.encoder = session(self.ort, "vision_encoder.onnx", self.gpu)
+        self.decoder = session(self.ort, "prompt_encoder_mask_decoder.onnx", False)  # 0.05 s on the processor
 
     def look(self, crop: np.ndarray) -> dict:
         """The slow part, once per photo (0.3 s on a graphics card, 2 to 3 s on a processor)."""
         x = cv2.resize(crop, (SIDE, SIDE), interpolation=cv2.INTER_AREA if max(crop.shape) > SIDE else cv2.INTER_LINEAR)
-        x = (cv2.cvtColor(x, cv2.COLOR_BGR2RGB) / 255 - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
-        feed = {"pixel_values": x.astype(np.float32).transpose(2, 0, 1)[None]}
+        feed = {"pixel_values": normalised(x)[None]}
         try:
             out = self.encoder.run(None, feed)
         except Exception as e:
@@ -97,15 +113,32 @@ class Model:
         m, sure = self.decoder.run(["pred_masks", "iou_scores"], {
             **seen, "input_points": (points * f)[None, None].astype(np.float32), "input_labels": labels,
             "input_boxes": (box.reshape(2, 2) * f).reshape(1, 1, 4).astype(np.float32)})
-        return [np.where(cv2.resize(x, size, interpolation=cv2.INTER_LINEAR) > 0, 255, 0).astype(np.uint8) for x in m[0, 0]], sure.ravel()
+        smooth = (cv2.GaussianBlur(x, (0, 0), 1) for x in m[0, 0])  # where the model is unsure it leaves a grid of dots, which tied the wall to the item
+        return [np.where(cv2.resize(x, size, interpolation=cv2.INTER_LINEAR) > 0, 255, 0).astype(np.uint8) for x in smooth], sure.ravel()
+
+
+def on_gpu(how: str) -> bool:
+    """Can the models run on the graphics card? how: the "cutout" setting."""
+    try:
+        import onnxruntime as ort
+    except Exception:
+        return False
+    return how == "auto" and "DmlExecutionProvider" in ort.get_available_providers()
+
+
+def ready(files, needs: float, what: str) -> bool:
+    """Are the model's files there, and `needs` GB of memory free? With less, the PC would swap for minutes per photo."""
+    if not all((folder() / n).exists() for n in files):
+        log.warning("the %s model is not installed (python cutout.py downloads it)", what)
+        return False
+    free = syscheck.ram_gb()[1]
+    if free < needs:
+        log.warning("too little free memory for the %s model: %.1f GB, it needs %.1f", what, free, needs)
+    return free >= needs
 
 
 def load(use_gpu: bool = True) -> Model | None:
-    if not all((folder() / n).exists() for n in FILES):
-        log.warning("the cut-out model is not installed (python cutout.py downloads it): cutting out by colour")
-        return None
-    if syscheck.ram_gb()[1] < 1.1:  # it takes about 0.9 GB: on a full PC that means minutes of swapping per photo
-        log.warning("too little free memory for the cut-out model: cutting out by colour")
+    if not ready(FILES, NEEDS[not use_gpu], "cut-out"):
         return None
     try:
         return Model(use_gpu)
@@ -210,10 +243,11 @@ def _open_sides(box, size) -> np.ndarray:
     return (np.abs(gaps[:, None] - edges) < 0.01).any(1)
 
 
-def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, boxes=None, progress=None):
-    """Like mesh.make_masks: (masks, lo, hi), or None when there is too little to go by. floor: the item stands on Z = 0."""
+def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, boxes=None, progress=None, stands=None):
+    """Like mesh.make_masks: (masks, lo, hi), or None when there is too little to go by. floor: the item stands on Z = 0.
+    stands: (points all over the item, is there a table) from depth.stands."""
     sizes = [im.shape[1::-1] for im in images]
-    item = _item(points, obj_pts, cams, ks, sizes, boxes, floor)
+    item = (stands[0], stands[0]) if stands else _item(points, obj_pts, cams, ks, sizes, boxes, floor)
     if item is None:
         return None
     core, space = item
@@ -222,18 +256,21 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
     wide = lo - grow, hi + grow
     if floor:
         wide[0][2] = 0.0
+    whole = False  # go by where the item stands, not by the photos' own boxes
     some = np.zeros((0, 3)) if core is None else core[np.random.default_rng(0).permutation(len(core))[:3000]]
 
     def limits(i, pad):
         """The space the item fills reaches too far down and back when no photo looks there: a photo's own box is closer."""
         uv, z = mesh.project(space, *cams[i], ks[i])
         a, b = uv.min(0), uv.max(0)
-        if boxes and boxes[i] is not None and (z > 0).all():
+        front, more = bool((z > 0).all()), pad * (b - a) if not stands or stands[1] else 0  # neither the space nor the box is exact, but
+        a, b = a - more, b + more  # without a table the space already goes on into what the item stands on
+        if not whole and front and boxes and boxes[i] is not None:
             box = np.array(boxes[i], float)
             c, d = np.maximum(a, box[:2] - pad * box[2:]), np.minimum(b, box[:2] + (1 + pad) * box[2:])
             if (d - c > 0.5 * box[2:]).all():  # else the box is of something else
                 return c, d, True
-        return a, b, False
+        return a, b, front and bool(whole or stands and stands[1])
 
     def one(i, rough=None):
         size = np.array(sizes[i])
@@ -276,7 +313,11 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
             fills = cv2.fillConvexPoly(np.zeros(crop.shape[:2], np.uint8), cv2.convexHull((uv - c0).astype(np.int32)), 255)
             (x0, y0), (x1, y1) = np.maximum(a - c0, 0).astype(int), np.maximum(b - c0, 0).astype(int)
             fills = cv2.copyMakeBorder(fills[y0:y1, x0:x1], y0, fills.shape[0] - y1, x0, fills.shape[1] - x1, cv2.BORDER_CONSTANT)
-            best = max((k for k in range(len(answers)) if held[k] >= 0.9 * held.max()), key=lambda k: sure[k] * _iou(_hull(answers[k]), fills))
+            if stands and not stands[1]:  # without a table those points go on into what the item stands on: they say too much, never too little
+                good = [((m > 0) & (fills > 0)).sum() / max((m > 0).sum(), 1) * min(1, 4 * (m > 0).sum() / max((fills > 0).sum(), 1)) for m in answers]
+            else:
+                good = [_iou(_hull(m), fills) * (held[k] >= 0.9 * held.max()) for k, m in enumerate(answers)]
+            best = int(np.argmax(sure * good))
         else:
             best = int(np.argmax([_iou(m, rough[c0[1]:c1[1], c0[0]:c1[0]]) for m in answers]))
         full = np.zeros(images[i].shape[:2], np.uint8)
@@ -288,20 +329,36 @@ def make_masks(model: Model, images, cams, ks, points, obj_pts, floor: bool, box
     ends = {i: _open_sides(boxes[i], sizes[i]) for i in placed if boxes and boxes[i] is not None}
     kept: dict = {}  # photo: every answer about it (1 bit per pixel) and how sure the model was
     ask = placed if model.gpu else _spread(cams, placed, ASK)
+    if stands and stands[1] and boxes:  # a box can miss a glass dome, what stands there can include a bump of the cloth: a few photos tell
+        tried, sample = [], _spread(cams, ask, 12)
+        shown = [c if i in sample else None for i, c in enumerate(cams)]  # agreement() counts every camera it gets
+        for whole in (True, False):  # noqa: B007 one() reads it
+            few: list = [None] * len(images)
+            kept.clear()
+            for i in sample:
+                with power.Chunk(progress):
+                    few[i] = one(i)
+            tried.append((agreement(few, shown, ks, *wide), few, dict(kept)))
+        whole = tried[0][0] > max(0.6, 1.2 * tried[1][0])  # when both agree badly, the difference says nothing
+        _, masks, kept = tried[not whole]
+        log.info("outlines agree %.2f going by what stands there, %.2f by the live boxes", tried[0][0], tried[1][0])
     for n, i in enumerate(ask, 1):
         with power.Chunk(progress):
-            masks[i] = one(i)
+            masks[i] = one(i) if masks[i] is None else masks[i]
         if progress:
             progress.update(85 * n / len(ask))
     if sum(m is not None for m in masks) < mesh.MIN_AGREE:
         return None
+    if stands and not stands[1] and agreement(masks, cams, ks, *wide) * len(placed) < 0.7 * len(ask):  # seen from one side
+        # only, the shape they agree on would reach into the wall or the stool, and spoil the answers that are right
+        return masks, *wide
     for last in (False, True):
         rough = mesh.rough_outlines(masks, cams, ks, *wide)
         if rough is None:
             return None
         def inside(i, pad):
             a, b, own = limits(i, pad)
-            if own:
+            if own and i in ends:
                 a, b = np.where(ends[i][:2], 0, a), np.where(ends[i][2:], sizes[i], b)
             (x0, y0), (x1, y1) = np.maximum([a, b], 0).astype(int)
             m = np.zeros_like(rough[i])
@@ -351,25 +408,26 @@ def agreement(masks, cams, ks, lo, hi) -> float:
     return sum(_iou(masks[i], m) for i, m in (rough or {}).items()) / max(sum(c is not None for c in cams), 1)
 
 
-def best(how: str, by_colour, images, cams, ks, points, obj_pts, floor: bool, boxes=None, progress=None):
+def best(how: str, by_colour, images, cams, ks, points, obj_pts, floor: bool, boxes=None, progress=None, stands=None):
     """(masks, lo, hi, name of the method). how: the "cutout" setting. by_colour(): mesh.make_masks for this scan."""
-    found = None
-    model = load(how != "processor") if how != "colour" else None
+    found = score = None
+    model = load(on_gpu(how)) if how != "colour" else None
     if model:
         try:
-            found = make_masks(model, images, cams, ks, points, obj_pts, floor, boxes, progress)
+            found = make_masks(model, images, cams, ks, points, obj_pts, floor, boxes, progress, stands)
         except Exception:  # out of memory, a driver fault: the colour method needs neither
             log.exception("the AI cut-out failed: cutting out by colour")
         score = agreement(found[0], cams, ks, *found[1:]) if found else 0.0
         name = "AI, " + ("graphics card" if model.gpu else "processor")
         log.info("cut out with %s: agreement %.2f", name, score)
-        if score >= 0.75:
+        if found and stands and not stands[1] or score >= (0.5 if stands else 0.75):  # leaves and wires never agree much, and the colour method's blobs around them agree better
             return *found, name
         model = None  # frees about 1 GB
+    without = how != "colour" and score is None
     colour = by_colour()
     other = agreement(colour[0], cams, ks, *colour[1:])
     log.info("cut out by colour: agreement %.2f", other)
-    return (*found, name) if found and score > other else (*colour, "colour")
+    return (*found, name) if found and score > other else (*colour, NO_AI if without else "colour")
 
 
 if __name__ == "__main__":

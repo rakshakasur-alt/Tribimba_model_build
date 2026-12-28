@@ -1028,7 +1028,8 @@ def solid_glb(data: bytes) -> bytes:
     for m in doc.get("materials", []):
         pbr = m.setdefault("pbrMetallicRoughness", {})
         pbr.pop("baseColorTexture", None)
-        pbr["baseColorFactor"] = [0.38, 0.38, 0.38, 1.0]  # clay grey; brighter washes out under the lights
+        see_through = pbr.get("baseColorFactor", [1.0] * 4)[3]  # glass stays glass: the item is inside
+        pbr["baseColorFactor"] = [0.38, 0.38, 0.38, see_through]  # clay grey; brighter washes out under the lights
     js = json.dumps(doc).encode()
     js += b" " * (-len(js) % 4)  # chunks are 4-byte aligned
     rest = data[20 + n:]

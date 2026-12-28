@@ -65,7 +65,8 @@ def test_the_bottom_inside_a_bowl_is_not_the_floor():
 
 
 def test_known_size_scales_and_unscales():
-    model = {"verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "uv_verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "scaled": False}
+    model = {"verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "uv_verts": np.array([[0, 0, 0], [2.0, 1.0, 0.5]]), "scaled": False,
+             "glass_verts": np.zeros((0, 3))}
     rep = {"scale": {"source": "none"}, "voxel": 0.01, "warnings": [main.NO_SIZE]}
     m = main.apply_known(model, rep, main.parse_known("height=10cm"))
     assert rep["size"] == {"width": 400.0, "depth": 200.0, "height": 100.0, "unit": "mm"} and rep["detail_mm"] == 2.0
@@ -121,10 +122,10 @@ def test_build_without_mat_then_one_measurement(scan, tmp_path):
 
     assert main.main(args + ["--known", "longest=240mm"]) == 0  # a new measurement: cached, only rescaled
     rep = read_json(scan / "out" / "report.json")
-    assert rep["total_s"] < 30 and abs(rep["size"]["width"] - 240) < 0.1
+    assert rep["total_s"] < 30 and abs(max(rep["size"]["width"], rep["size"]["depth"]) - 240) < 0.1  # which side is the width is arbitrary too
     assert main.main(["export", str(scan), "--formats", "ply", "--to", str(tmp_path)]) == 0
     v = trimesh.load(tmp_path / "cup.ply", process=False).vertices
-    assert abs(np.ptp(v[:, 0]) - 240) < 0.5  # re-export keeps the measured size
+    assert abs(np.ptp(v[:, :2], axis=0).max() - 240) < 0.5  # re-export keeps the measured size
 
     assert main.main(args) == 0  # no measurement: model units and the warning again
     rep = read_json(scan / "out" / "report.json")

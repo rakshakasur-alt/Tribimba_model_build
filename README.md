@@ -28,7 +28,7 @@ check that the publisher name is right, then choose *More info → Run anyway*.
 python -m venv .venv
 .venv\Scripts\activate            (Linux: source .venv/bin/activate)
 pip install -r requirements.txt
-python cutout.py    # downloads the cut-out model (155 MB) once
+python cutout.py    # downloads the AI models once: cut-out (155 MB) and depth (95 MB)
 python main.py check
 python app.py
 ```
@@ -204,9 +204,11 @@ painting 21 s → 16 s; camera solving, cut-outs and the UV unwrap stay on the p
 
 - Hollows (bowls, cups) need photos looking into them and visible texture inside; thin walls can come out ~1 mm too thick.
 - What no photo sees is guessed: take photos from above too, or a lid stays rough and can change the measured height.
-- Shiny and see-through items are hard for any photogrammetry: polished metal, glass and clear plastic give the outer shape at
-  best without a thin coat of washable matte spray or powder.
-- Thin loose parts, such as a mouse's cable, often come out broken or with some of the table between them.
+- Shiny and see-through items give their outer shape, but a rough surface, and their picture is painted on. An item under a glass
+  dome gets the glass as a see-through part, in GLB only. Washable matte spray or powder still gives the best result.
+- Thin loose parts, such as a mouse's cable, can lack a loop that lies far from the item.
+- Big items need photos all round as well: with a gap of a quarter turn, only the photos of one side are used.
+- Don't move or turn the item between two photos.
 - Phone frames are limited to the browser stream (about 1080p).
 
 ## Development

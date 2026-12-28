@@ -9,6 +9,7 @@ import mesh
 R_MM = 50.0
 CENTRE = np.array([0, 0, R_MM])
 K = np.array([[800.0, 0, 320], [0, 800, 240], [0, 0, 1]])
+FULL = np.ones((480, 640), np.float32)  # every depth counts fully
 
 
 def _sphere_mask(r, t):
@@ -107,7 +108,7 @@ def test_fusing_smooths_noise_and_fills_gaps():
         z += rng.normal(0, 0.8, z.shape)
         z[(np.linalg.norm(hit[:, :2] - 30, axis=1) < 4) | (np.abs(hit[:, :2] - 30).max(1) > 25)] = np.nan
         cams.append((r, t))
-        depths[i] = (z.reshape(480, 640).astype(np.float32), K)
+        depths[i] = (z.reshape(480, 640).astype(np.float32), K, FULL)
     f = mesh.fuse(occ, origin, 1.0, depths, cams)[12:48, 12:48]
     top = f.shape[2] - 1 - np.argmax(f[:, :, ::-1] < 0, axis=2)
     a, b = (np.take_along_axis(f, (top + k)[..., None], 2)[..., 0] for k in (0, 1))
@@ -150,7 +151,7 @@ def test_a_leaning_or_turned_box_is_measured_along_its_sides(degrees, on_floor):
         d = np.full((480, 640), np.nan, np.float32)
         d[uv[far, 1].astype(int), uv[far, 0].astype(int)] = z[far]
         cams.append((r, t))
-        depths[i] = (d, K)
+        depths[i] = (d, K, FULL)
     turn, low = mesh.stand(depths, cams, on_floor)
     assert np.degrees(np.arccos((turn @ lean)[2, 2])) < 0.5
     g = (np.mgrid[0:70, 0:70, 0:90].transpose(1, 2, 3, 0) + 0.5) - [35, 35, 20]
@@ -234,7 +235,7 @@ def test_the_model_ends_at_the_lowest_surface_the_photos_measured():
     uv, z = mesh.project(np.array([[0, y, h] for y in np.arange(-20, 21, 0.4) for h in np.arange(0, 40, 0.4)]), r, t, K)  # a wall from z = 0 up
     d = np.full((480, 640), np.nan, np.float32)
     d[uv[:, 1].astype(int), uv[:, 0].astype(int)] = z
-    _, low = mesh.stand({0: (d, K)}, [(r, t)])
+    _, low = mesh.stand({0: (d, K, FULL)}, [(r, t)])
     assert abs(low) < 1
     g = (np.mgrid[0:60, 0:60, 0:70].transpose(1, 2, 3, 0) + 0.5) - [30, 30, 25]
     rad = np.linalg.norm(g[..., :2], axis=-1)
@@ -253,7 +254,7 @@ def test_snap_moves_a_swollen_surface_onto_the_depths():
         cams.append((r, t))
         b, a = ray @ t, (ray**2).sum(-1)  # exact depth of a sphere of radius 1
         with np.errstate(invalid="ignore"):
-            depths[i] = (((b - np.sqrt(b * b - a * (t @ t - 1))) / a).astype(np.float32), k)
+            depths[i] = (((b - np.sqrt(b * b - a * (t @ t - 1))) / a).astype(np.float32), k, FULL[:240, :320])
     turn = cv2.Rodrigues(np.array([0.1, 0.2, 0.0]))[0]
     m = trimesh.creation.icosphere(subdivisions=4, radius=1 + 1.5 * v)
     before = m.faces.copy()
@@ -264,7 +265,7 @@ def test_snap_moves_a_swollen_surface_onto_the_depths():
     assert (m.faces == before).all() and m.is_watertight
     m = trimesh.creation.box((1, 1, 1))
     was = m.vertices.copy()
-    mesh.snap(m, {0: (np.full((240, 320), np.nan, np.float32), k)}, cams, v, np.eye(3))
+    mesh.snap(m, {0: (np.full((240, 320), np.nan, np.float32), k, FULL[:240, :320])}, cams, v, np.eye(3))
     assert (m.vertices == was).all()  # nothing measured: nothing moves
 
 
@@ -276,3 +277,78 @@ def test_a_shrunk_photo_keeps_its_points_in_place():
     ys, xs = np.nonzero(small)
     ray = np.linalg.inv(k) @ [803.5, 403.5, 1]
     assert mesh.scaled_k(k, 0.25) @ ray == pytest.approx([xs.mean(), ys.mean(), 1])
+
+
+def test_snap_moves_the_edges_onto_the_outlines():
+    """A see-through bottle's neck came out too thin: no depth there, but every photo shows how wide it is."""
+    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
+    ys, xs = np.mgrid[:240, :320]
+    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
+    outlines = []
+    for az in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+        r, t = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
+        ball = ((ray @ t) ** 2 > (ray**2).sum(-1) * (t @ t - 1)).astype(np.uint8) * 255
+        outlines.append((cv2.dilate(ball, np.ones((3, 3), np.uint8)), (r, t), k))  # generous by a pixel, as the cut-outs are
+    outlines[5][0][:] = 255  # a wrong one
+    turn = cv2.Rodrigues(np.array([0.1, 0.2, 0.0]))[0]
+    m = trimesh.creation.icosphere(subdivisions=4, radius=1 - 3 * v)
+    mesh.snap(m, {}, [], v, turn, None, outlines)
+    off = np.abs(np.linalg.norm(m.vertices, axis=1) - 1)
+    assert np.percentile(off, 80) < 0.75 * v and m.is_watertight, np.percentile(off, [50, 80, 100]) / v  # 3 voxels before
+
+
+def test_a_flat_lid_seen_from_the_side_stays_flat():
+    """Real jar: from low photos all of its lid faces them like an edge does. It was lifted to the outline, except for a dent in the middle."""
+    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
+    m = trimesh.creation.cylinder(1, 1, sections=64).subdivide_to_size(0.1)
+    skin, outlines = trimesh.sample.sample_surface(m, 40000, seed=0)[0], []
+    for az in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+        cam = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
+        ball = mesh._drawn(skin, 0.01, [cam], [k], {0: (320, 240)})[0]
+        outlines.append((cv2.dilate(ball, np.ones((3, 3), np.uint8)), cam, k))
+    lid = (m.vertices[:, 2] > 0.49) & (np.linalg.norm(m.vertices[:, :2], axis=1) < 0.7)
+    mesh.snap(m, {}, [], v, np.eye(3), None, outlines)
+    assert np.abs(m.vertices[lid, 2] - 0.5).max() < 1.5 * v  # 4 before; the outlines are a pixel generous
+
+
+def test_a_glass_dome_the_depths_look_through_becomes_a_part_of_its_own():
+    import trimesh
+
+    k = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]])
+    cams = [look_at(np.array([300 * np.cos(a), 300 * np.sin(a), h])) for h in (40, 160) for a in np.linspace(0, 2 * np.pi, 10, endpoint=False)]
+    masks = [np.where(np.hypot(*np.mgrid[-120:120, -160:160]) < 300 * 40 / np.sqrt(300 ** 2 + h ** 2 - 40 ** 2), 255, 0).astype(np.uint8)
+             for h in (40, 160) for _ in range(10)]  # a ball of glass, radius 40
+    lo, hi = np.full(3, -48.0), np.full(3, 48.0)
+    inside = trimesh.creation.icosphere(3, 15)
+    (verts, faces), bare = mesh.glass(inside, masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0)
+    assert len(faces) and abs(np.median(np.linalg.norm(verts, axis=1)) - 40) < 3
+    assert mesh.glass(trimesh.creation.icosphere(3, 39), masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0)[0] is None and bare > 0.5  # nothing is missing there
+
+    # on a small PC the depths showed the glass in some photos and what is behind it in others: rags of a dome
+    (ys, xs), depths = np.mgrid[:240, :320], {}
+    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
+    for i, (_, t) in enumerate(cams):
+        b, a = ray @ t, (ray**2).sum(-1)
+        with np.errstate(invalid="ignore"):
+            near, inner = ((b - np.sqrt(b * b - a * (t @ t - rad * rad))) / a for rad in (40, 15))
+        behind = np.where(np.isfinite(inner), inner, np.where(np.isfinite(near), 360, np.nan))
+        depths[i] = (near if i % 5 < 3 else behind).astype(np.float32), k, FULL[:240, :320]
+    occ, origin, v = mesh.carve(masks, cams, [k] * 20, lo, hi, 96)
+    found = []
+    for through in (0.3, 1.0):
+        rags = mesh.to_mesh(0.5 - 0.5 * mesh.fuse(occ, origin, v, depths, cams, through), origin, v, False)
+        found.append(mesh.glass(rags, masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0))
+    assert found[0][0] is None and found[0][1] > 0.1 and found[1][0] is not None, [f[1] for f in found]  # main.py: then once more, with 1.0
+
+
+def test_a_cable_lost_in_the_smoothing_is_put_back_but_a_hollow_is_not():
+    hull = np.zeros((128, 128, 40), bool)
+    hull[20:60, 20:60, :30] = True  # a box, hollow inside: the outlines can't see that
+    hull[60:120, 38:41, 3:6] = True  # its cable
+    solid = np.zeros(hull.shape, np.float32)
+    solid[20:60, 20:60, :30] = 1
+    solid[26:54, 26:54, 6:] = 0
+    before = solid.copy()
+    mesh.add_strands(solid, hull)
+    assert solid[60:120, 38:41, 3:6].all()
+    assert (solid[:60] == before[:60]).all()

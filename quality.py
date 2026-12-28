@@ -19,7 +19,7 @@ THIN = 39  # px there: parts thinner than this (a mouse's cable) may be missing 
 SAME = 0.6  # match (-1..1) from which two photos show the same thing
 # (failed below, good from), set with tests/score_scans.py: good builds against bad ones and models damaged on purpose
 FIT = (0.4, 0.7)
-NOTHING_FITS = 0.2
+SURE_OUTLINE = 0.82  # from here the shape is right even where the picture on it can't be compared
 OUTLINE = (0.75, 0.87)
 CLOSED = (0.85, 0.94)  # 1 - hole
 TOO_BIG = 1.25  # times the box the item had during the scan, both ways: background was built too
@@ -176,15 +176,16 @@ def verdict(fit: dict, used: int, total: int, outlines: int, gap: tuple[int, str
     if fit.get("size") and min(fit["size"]) > TOO_BIG:
         bad.append("The model is much larger than the item was during the scan: some background was built with it. Scan again with nothing else near "
                    "the item, and walk all the way round.")
-    elif fit.get("size") and min(fit["size"]) < 0.5:
+    elif fit.get("size") and (fit["size"][1] < 0.5 or fit["size"][0] < 0.35):  # the box is often too wide, hardly ever too high
         bad.append("More than half of the item is missing: thin or moving parts, such as leaves, are cut away when the photos don't agree on them. "
                    "Keep the item completely still and scan again in small steps.")
     elif fit.get("size") and fit["size"][1] < TOO_LOW:
         weak.append("The model is less high than the item was during the scan: a plain or see-through part, such as a lid, may be missing. "
                     "Compare it with the real item.")
     if fit["fit"] is not None and fit["fit"] < FIT[1]:
-        # through a wire mesh or glass the photos never match, however right the shape: alone it only fails a model when nearly nothing fits
-        if fit["fit"] < NOTHING_FITS or (fit["fit"] < FIT[0] and (bad or weak or fit["outline"] is None)):
+        # through a wire mesh or glass the photos never match, however right the shape: it only fails a model that is not sure to have the right outline
+        # and height either (a clear bottle, right all over: 0.13)
+        if fit["fit"] < FIT[0] and (bad or fit["outline"] is None or fit["outline"] < SURE_OUTLINE or (fit.get("size") or [1, 1])[1] < TOO_LOW):
             bad.append("The model does not match the photos. That happens when the item or the light moved, or with shiny or see-through parts. "
                        "Keep both still, dust shiny parts with washable matte spray or powder if that is safe, and scan again.")
         else:

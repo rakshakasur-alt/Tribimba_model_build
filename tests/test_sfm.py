@@ -158,11 +158,37 @@ def test_photos_from_above_are_matched_by_stretching_them():
     feats = sfm.extract_features(images)
     plain = len(sfm.match_pairs(feats, [k] * 3, [(0, 2)]).get((0, 2), ()))
     matches = sfm.match_pairs(feats, [k] * 3, [(0, 1)])
-    extra = sfm.link_high(images, feats, [k] * 3, matches, meta)
+    extra = sfm.link_high(images, feats, [k] * 3, matches, {}, meta)
     m = matches[(0, 2)]
     assert len(m) > max(100, 1.5 * plain) and len(extra[2]) and not len(extra[0])
     p = cv2.perspectiveTransform(feats[0][0][m[:, 0]][None], maps[2] @ np.linalg.inv(maps[0]))[0]
     assert np.median(np.linalg.norm(p - np.vstack([feats[2][0], extra[2]])[m[:, 1]], axis=1)) < 1.5  # the right spots
+
+
+def test_photos_far_apart_are_linked_through_the_table():
+    import cv2
+
+    rng = np.random.default_rng(0)
+    cloth = cv2.resize(rng.integers(0, 255, (120, 120), np.uint8), (1200, 1200), interpolation=cv2.INTER_CUBIC)
+    k = np.array([[900.0, 0, 480], [0, 900, 360], [0, 0, 1]])
+    images, maps, meta = [], [], []
+    for heading, elev, far in ((0, 25, 400), (50, 30, 700), (20, 28, 400)):
+        a, e = np.radians(heading), np.radians(elev)
+        r, t = look_at(far * np.array([np.sin(a) * np.cos(e), -np.cos(a) * np.cos(e), np.sin(e)]))
+        h = k @ np.column_stack([r[:, 0], r[:, 1], t]) @ np.array([[0.5, 0, -300], [0, -0.5, 300], [0, 0, 1]])  # the table: plane z = 0
+        images.append(cv2.warpPerspective(cloth, h, (960, 720), borderValue=128))
+        maps.append(h)
+        meta.append({"heading": heading, "elevation": elev})
+    meta[2]["heading"] = -40  # a compass that says otherwise: such a link is not to be trusted
+    feats = sfm.extract_features(images)
+    size = [900 * 120 / far for far in (400, 700, 400)]  # an item of 120 in the middle
+    out, extra = sfm.link_table(images, feats, [k] * 3, {}, meta, [(480 - s / 2, 360 - s / 2, s, s) for s in size])
+    assert set(out) == {(0, 1)}
+    m = out[0, 1]
+    assert len(m) > 2 * len(sfm.match_pairs(feats, [k] * 3, [(0, 1)]).get((0, 1), ())) and len(m) > 40
+    a, b = (np.vstack([feats[i][0], extra[i]])[m[:, i]] for i in (0, 1))
+    p = cv2.perspectiveTransform(a[None], maps[1] @ np.linalg.inv(maps[0]))[0]
+    assert np.median(np.linalg.norm(p - b, axis=1)) < 1.5  # the right spots
 
 
 def test_headings_from_a_restarted_compass_are_brought_together():

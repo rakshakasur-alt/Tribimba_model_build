@@ -113,7 +113,8 @@ def main() -> None:
         if rep.exists():
             r = json.loads(rep.read_text("utf-8"))
             row |= {"photos": f"{r['photos']['used']}/{r['photos']['total']}", "outlines": len(list((dst / "masks").glob("*.png"))), "size": r["size"],
-                    "sides": along_sides(dst / "cache" / "model.npz", r["size"]["height"]), "cutout_by": r.get("cutout"), "groups": r["photos"].get("groups"),
+                    "sides": along_sides(dst / "cache" / "model.npz", r["size"]["height"]), "cutout_by": r.get("cutout"),
+                    "shape_by": r.get("shape"), "groups": r["photos"].get("groups"),
                     "verdict": r.get("verdict"), "error_px": r["reprojection_px"], "triangles": r["triangles"], "times": r["times_s"]}
         if a.refs and (a.refs / src.name).is_dir():
             row["cutout"] = outline_score(dst / "masks", a.refs / src.name)

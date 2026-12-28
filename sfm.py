@@ -219,7 +219,7 @@ def match_pairs(feats, ks, pairs, progress=None, ratio: float = 0.8, min_inliers
     return out
 
 
-NEAR_TURN = 40.0  # degrees of heading between two photos: farther apart they hardly share a side of the item
+NEAR_TURN = 25.0  # degrees of heading between two photos: farther apart link_table() does better
 OFF_COMPASS = 25.0  # degrees by which the turn between two photos may differ from the compass
 ENOUGH = 6  # strong links (100 matches) to other photos: with that many on both sides, comparing two photos adds only time
 
@@ -293,10 +293,10 @@ def _match_exact(a: np.ndarray, b: np.ndarray, ratio: float) -> np.ndarray:
     return np.column_stack([row[ok], best[ok]])
 
 
-def link_high(images, feats, ks, matches, frames_meta: list[dict], progress=None, **match) -> list[np.ndarray]:
+def link_high(images, feats, ks, matches, table, frames_meta: list[dict], progress=None, **match) -> list[np.ndarray]:
     """Second try for photos from above that hardly match the ones from the side: from high up the item's sides look
-    squashed, so features are looked for again in a copy stretched back to how the lower photos see them.
-    Adds to matches; returns the new feature positions per photo, numbered after feats[i]'s own.
+    squashed, so features are looked for again in a copy stretched back to how the lower photos see them. Not needed where
+    the table links them (table: from link_table()). Adds to matches; returns the new feature positions per photo, numbered after feats[i]'s own.
     shortcut: needs each photo's height and direction (phone sensors or mat); imported photos keep the plain matches."""
     extra = [np.zeros((0, 2), np.float32) for _ in feats]
     known = [i for i, m in enumerate(frames_meta) if m.get("heading") is not None and m.get("elevation") is not None]
@@ -304,7 +304,7 @@ def link_high(images, feats, ks, matches, frames_meta: list[dict], progress=None
     for n, i in enumerate(known):
         turn = {j: abs((head[i] - head[j] + 180) % 360 - 180) for j in known if elev[j] <= elev[i] - 20}
         low = sorted((j for j in turn if turn[j] <= 15), key=turn.get)[:4]
-        if not low or elev[i] > 75 or sum(len(matches.get((min(i, j), max(i, j)), ())) >= 50 for j in low) >= 2:
+        if not low or elev[i] > 75 or sum(len(m.get((min(i, j), max(i, j)), ())) >= 50 for j in low for m in (matches, table)) >= 2:
             continue
         with power.Chunk(progress):
             s = float(np.cos(np.radians(np.median([elev[j] for j in low]))) / np.cos(np.radians(elev[i])))
@@ -327,6 +327,59 @@ def link_high(images, feats, ks, matches, frames_meta: list[dict], progress=None
         if progress:
             progress.update(100 * (n + 1) / len(known))
     return extra
+
+
+def link_table(images, feats, ks, matches, frames_meta: list[dict], boxes, progress=None) -> tuple[dict[tuple[int, int], np.ndarray], list[np.ndarray]]:
+    """More matches, on what the item stands on. The phone's tilt says how to turn a photo into a view straight down on the table.
+    There all photos see the same flat picture, only turned, moved and scaled, so photos from far apart match too, where the
+    plain matching leaves whole sides of the item held by a few points. Links that turn otherwise than the compass says are wrong.
+    Returns the matches, and the new feature positions per photo, numbered after feats[i]'s own."""
+    extra = [np.zeros((0, 2), np.float32) for _ in feats]
+    n = 900  # pixels: width of that view
+    head, elev = ([m.get(name) for m in frames_meta] for name in ("heading", "elevation"))
+    ids = [i for i in range(len(feats)) if head[i] is not None and elev[i] is not None and elev[i] > 12]
+    flat = {}
+    for done, i in enumerate(ids, 1):
+        with power.Chunk(progress):
+            s, c = np.sin(np.radians(elev[i])), np.cos(np.radians(elev[i]))
+            # shown each way from the middle, in distances from the phone to there: more in a close-up, so the table has one scale in all
+            span = 0.6 if boxes[i] is None else float(np.clip(1.2 * np.hypot(*boxes[i][2:]) / ks[i][0, 0], 0.4, 1.2))
+            to_photo = ks[i] @ np.array([[1, 0, 0], [0, -s, c], [0, c, s]]) @ np.array([[2 * span / n / s, 0, -span / s], [0, -2 * span / n / s, (c + span) / s], [0, 0, 1]])
+            down, inside = (cv2.warpPerspective(im, to_photo, (n, n), flags=how | cv2.WARP_INVERSE_MAP) for im, how in (
+                (images[i], cv2.INTER_LINEAR), (np.full(images[i].shape[:2], 255, np.uint8), cv2.INTER_NEAREST)))
+            gray = down if down.ndim == 2 else cv2.cvtColor(down, cv2.COLOR_BGR2GRAY)
+            kps, desc = cv2.SIFT_create(1500, contrastThreshold=0.02).detectAndCompute(gray, cv2.erode(inside, np.ones((9, 9), np.uint8)))
+            if len(kps) < 20:
+                continue
+            xy = np.array([k.pt for k in kps], np.float32)
+            extra[i] = cv2.perspectiveTransform(xy[None].astype(np.float64), to_photo)[0].astype(np.float32)
+            flat[i] = xy, _root(desc)
+        if progress:
+            progress.update(50 * done / len(ids))
+
+    def link(pair):
+        i, j = pair
+        m = _match_exact(flat[i][1], flat[j][1], 0.9)
+        if len(m) < 15:
+            return None
+        move, ok = cv2.estimateAffinePartial2D(flat[i][0][m[:, 0]], flat[j][0][m[:, 1]], method=cv2.RANSAC, ransacReprojThreshold=5, maxIters=2000, confidence=0.999)
+        if move is None or ok.sum() < 20:
+            return None
+        turn = np.degrees(np.arctan2(move[1, 0], move[0, 0])) - (head[j] - head[i])
+        if abs((turn + 180) % 360 - 180) > 20 or not 0.5 < np.hypot(move[0, 0], move[1, 0]) < 2:
+            return None
+        return m[ok.ravel() > 0] + [len(feats[i][0]), len(feats[j][0])]
+
+    out = {}
+    pairs = [(i, j) for i in flat for j in flat if i < j and abs((head[i] - head[j] + 180) % 360 - 180) <= 60 and len(matches.get((i, j), ())) < 100]
+    for done, pair in enumerate(pairs, 1):
+        with power.Chunk(progress):
+            if (m := link(pair)) is not None:
+                out[pair] = m
+        if progress:
+            progress.update(50 + 50 * done / len(pairs))
+    log.info("%d more links between photos on the table", len(out))
+    return out, extra
 
 
 # ---------------------------------------------------------------- tracks
@@ -799,7 +852,7 @@ class Reconstruction:
         a_turn, b_turn = self._to_sensors(), part._to_sensors()
         if a_turn is None or b_turn is None:
             return False
-        across = [(i, j, m) if self.R[i] is not None else (j, i, m[:, ::-1]) for (i, j), m in matches.items()
+        across = [(i, j, m) if self.R[i] is not None and part.R[j] is not None else (j, i, m[:, ::-1]) for (i, j), m in matches.items()
                   if (self.R[i] is not None and part.R[j] is not None) or (self.R[j] is not None and part.R[i] is not None)]
         q = a_turn.T @ b_turn
         ways, rays = [], []

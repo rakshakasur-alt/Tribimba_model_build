@@ -207,12 +207,33 @@ def rough_outlines(masks, cams, ks, lo, hi, sizes: dict | None = None, tol_share
     occ, origin, v = carve(masks, cams, ks, lo, hi, 96, tol_share=tol_share)
     if occ.sum() < 50:
         return None
-    pts = origin + (np.argwhere(occ & ~binary_erosion(occ)) + 0.5) * v
+    return _drawn(origin + (np.argwhere(occ & ~binary_erosion(occ)) + 0.5) * v, v, cams, ks, sizes or {i: m.shape[::-1] for i, m in enumerate(masks) if m is not None})
+
+
+def tolerance(masks, cams, ks, lo, hi, least: float) -> float:
+    """The share of outlines a point may lie outside of (see carve()) that suits this scan: with it, the shape matches them best.
+    Strict keeps the gap under a handle open; where outlines or cameras are less sure, it would cut parts off."""
+    some = [i for i, m in enumerate(masks) if m is not None]
+    sizes = {i: masks[i].shape[::-1] for i in some[:: max(1, len(some) // 12)]}
+    score = {}
+    for tol in (least, 0.1, 0.15, 0.2):
+        drawn = rough_outlines(masks, cams, ks, lo, hi, sizes, tol) if tol >= least else None
+        if drawn:
+            both = [((masks[i] > 0) & (m > 0)).sum() / max(((masks[i] > 0) | (m > 0)).sum(), 1) for i, m in drawn.items()]
+            score.setdefault(tol, float(np.median(both)))
+    log.info("outline match by tolerance: %s", {t: round(s, 3) for t, s in score.items()})
+    return max((t for t, k in score.items() if k > max(score.values()) - 0.005), default=least)  # as good as equal: the one that cuts less
+
+
+def _drawn(pts, v: float, cams, ks, sizes: dict) -> dict:
+    """{photo: outline of the voxels (size v) around pts}; of a camera that stands among them, what is in front of it."""
     out = {}
-    for i, (w, h) in (sizes or {i: m.shape[::-1] for i, m in enumerate(masks) if m is not None}).items():
+    for i, (w, h) in sizes.items():
         uv, z = project(pts, *cams[i], ks[i])
-        if np.any(z <= 0):
-            return None
+        uv, z = uv[z > 0], z[z > 0]
+        if not len(z):
+            out[i] = np.zeros((h, w), np.uint8)
+            continue
         s = min(1.0, 2 * float(np.median(z)) / (v * ks[i][0, 0]))  # one voxel = 2 pixels: the drawn points leave no gaps
         small = np.zeros((int(np.ceil(h * s)), int(np.ceil(w * s))), np.uint8)
         q = np.floor(uv * s).astype(int)
@@ -335,7 +356,7 @@ def depth_maps(images, cams, ks, masks, occ, origin, v, long_side: int, n_planes
     """Small per-photo depth maps (plane sweep, ZNCC), searched only over the outline hull's own depth range: that is
     what makes them cheap (tens of planes instead of hundreds, at ~480 px) while still giving every pixel a depth.
     A depth is kept when it matches 2 of 4 neighbouring photos well and 2 of the 4 nearest depth maps agree with it.
-    Returns {photo: (depth at long_side px, K at that size)}; {} when too little of the item could be matched
+    Returns {photo: (depth at long_side px, K at that size, weight per pixel)}; {} when too little of the item could be matched
     (plain, shiny or dark items), and the caller falls back to refine()."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -437,7 +458,7 @@ def depth_maps(images, cams, ks, masks, occ, origin, v, long_side: int, n_planes
             agree += np.abs(dj - z) < 0.01 * z
         f = np.full_like(d, np.nan)
         f[ys[agree >= 2], xs[agree >= 2]] = d[ys[agree >= 2], xs[agree >= 2]]
-        out[i] = (f, kd[i])
+        out[i] = (f, kd[i], np.ones_like(f))
         kept += int((agree >= 2).sum())
         total += int((cv2.resize(masks[i], d.shape[::-1], interpolation=cv2.INTER_NEAREST) > 0).sum())
     if progress:
@@ -462,32 +483,35 @@ def fuse(occ, origin, v, depths: dict, cams, empty_weight: float = 0.3, progress
     dims = occ.shape
     rows, cols = np.arange(dims[0], dtype=np.float32)[:, None], np.arange(dims[1], dtype=np.float32)
     per_view = []  # a layer's homography and depths are linear in its Z index: worked out once, here (BLAS thread rule)
-    for i, (d, k) in depths.items():
+    for i, (d, k, w) in depths.items():
         r, t = cams[i]
         corner = r @ (origin + 0.5 * v) + t
         to_cam = np.column_stack([v * r[:, 1], v * r[:, 0], corner])  # layer pixel (col, row, 1) -> camera xyz, layer 0
         plane = (to_cam[2, 0] * cols + to_cam[2, 1] * rows + to_cam[2, 2]).astype(np.float32)  # camera depth of layer 0
-        per_view.append((d, k @ to_cam, k @ (v * r[:, 2]), plane, float(v * r[2, 2])))
+        per_view.append((d, w, k @ to_cam, k @ (v * r[:, 2]), plane, float(v * r[2, 2])))
     field, weight = np.empty(dims, np.float32), np.empty(dims, np.float32)
 
     def layer(z0):
         with power.Chunk(progress):
             tsdf = np.zeros(dims[:2], np.float32)
             wt = np.zeros(dims[:2], np.float32)
-            sdf = np.empty(dims[:2], np.float32)  # worked on in place: new arrays per photo made this 7x slower
-            for d, h0, dh, plane, dz in per_view:
+            sdf, sure = np.empty((2, *dims[:2]), np.float32)  # worked on in place: new arrays per photo made this 7x slower
+            for d, w, h0, dh, plane, dz in per_view:
                 hm = h0.copy()
                 hm[:, 2] += z0 * dh
                 cv2.warpPerspective(d, hm, (dims[1], dims[0]), sdf, flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=np.nan)
+                cv2.warpPerspective(w, hm, (dims[1], dims[0]), sure, flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
                 sdf -= plane
                 sdf -= z0 * dz
                 sdf /= trunc
                 near = (sdf >= -1) & (sdf <= 1)  # NaN (no depth) compares False
                 empty = sdf > 1
+                sdf *= sure
                 np.add(tsdf, sdf, out=tsdf, where=near)
-                np.add(wt, 1, out=wt, where=near)
-                np.add(tsdf, empty_weight, out=tsdf, where=empty)
-                np.add(wt, empty_weight, out=wt, where=empty)
+                np.add(wt, sure, out=wt, where=near)
+                sure *= empty_weight
+                np.add(tsdf, sure, out=tsdf, where=empty)
+                np.add(wt, sure, out=wt, where=empty)
             weight[:, :, z0] = np.minimum(wt, 4)
             field[:, :, z0] = tsdf * (weight[:, :, z0] / np.maximum(wt, 1e-6))
 
@@ -507,6 +531,23 @@ def fuse(occ, origin, v, depths: dict, cams, empty_weight: float = 0.3, progress
     field /= weight
     field = grey_opening(field, (2 * round(sigma) + 1,) * 3)  # closes pinholes that narrow in thin walls, leaves the rest as it is
     return np.maximum(field, hull, out=field)
+
+
+def add_strands(solid: np.ndarray, hull: np.ndarray) -> None:
+    """Put back, in place, what is long and thin in the shape of the outlines (a cable, a stem, a leaf) and missing from the
+    measured one (solid, 0..1 from fuse(), whose smoothing wipes out anything a few voxels thick). Outlines from many sides
+    show just such parts exactly, while a hollow they can't see into is thick and stays out."""
+    from scipy.ndimage import find_objects, label, maximum_filter, minimum_filter
+
+    r = max(3, round(0.015 * max(hull.shape)))  # voxels: thinner than twice this is thin
+    thin = hull.astype(np.uint8)
+    thin &= maximum_filter(minimum_filter(thin, 2 * r + 1), 2 * r + 1) ^ 1
+    solid_now = (solid > 0.5).astype(np.uint8)
+    near = maximum_filter(solid_now, 2 * r + 1)  # there the outlines only stick out past an edge that was rounded off
+    piece, _ = label(thin & (near ^ 1), np.ones((3, 3, 3)))
+    off = np.bincount(piece[maximum_filter(solid_now, 6 * r + 1) == 0], minlength=1)  # a sliver in a jar's neck never gets this far away
+    long = [k for k, box in enumerate(find_objects(piece), 1) if max(s.stop - s.start for s in box) >= 6 * r and k < len(off) and off[k]]
+    solid[(maximum_filter(np.isin(piece, long).astype(np.uint8), 2 * r + 3) & thin) > 0] = 1  # reaches back to what it hangs on
 
 
 def refine(occ, origin, v, cams, ks, images, max_depth_mm: float, thresh: float = 12.0, passes: int = 25, progress=None):
@@ -668,7 +709,7 @@ def stand(depths: dict, cams, on_floor: bool = False) -> tuple[np.ndarray, float
     tall (and, scaled to a typed height, too narrow).
     on_floor: it already stands upright on Z = 0 (the table was found), so only its sides are lined up."""
     x = []
-    for i, (d, k) in depths.items():
+    for i, (d, k, _) in depths.items():
         ys, xs = np.nonzero(np.isfinite(d))
         p = np.stack([xs, ys, np.ones_like(xs)], 1) @ np.linalg.inv(k).T * d[ys, xs, None]
         x.append((p - cams[i][1]) @ cams[i][0])
@@ -753,26 +794,75 @@ def to_mesh(occ: np.ndarray, origin: np.ndarray, v: float, flat_bottom: bool, ma
     return m
 
 
-def snap(m, depths: dict, cams, v: float, turn: np.ndarray, floor_z: float | None = None) -> None:
-    """Move the finished surface onto the measured depths. fuse() lets the outlines pull it outwards to keep thin walls closed
-    (about 1 voxel, on every side of every item); here only the points move, so no hole can open. Each point goes by the
-    median over the photos that see it, evened out with its neighbours, which also carry it over spots without a depth."""
+def glass(m, masks, cams, ks, lo, hi, turn: np.ndarray, floor_z: float):
+    """(the see-through part (a glass dome) of an item as a surface of its own, or None; how much of the outlines m lacks). The depths go
+    through it to what stands inside, so m lacks it, while the outlines agree that it is there: their shape, where it is well away from m."""
+    occ, origin, v = carve(masks, cams, ks, lo, hi, 128, tol_share=0.1)
+    if occ.sum() < 50:
+        return None, 0.0
+    some = [i for i, k in enumerate(masks) if k is not None]
+    sizes = {i: masks[i].shape[::-1] for i in some[:: max(1, len(some) // 10)]}
+    whole = _drawn(origin + (np.argwhere(occ) + 0.5) * v, v, cams, ks, sizes)
+    points = np.vstack([m.vertices, m.triangles_center]) @ turn  # as before to_mesh turned them
+    solid = _drawn(points, 2 * v, cams, ks, sizes)
+    seen = {i: masks[i] > 0 for i in sizes}
+    agree = np.median([(seen[i] & (whole[i] > 0)).sum() / max((seen[i] | (whole[i] > 0)).sum(), 1) for i in sizes])
+    bare = float(np.median([(seen[i] & (solid[i] == 0)).sum() / max(seen[i].sum(), 1) for i in sizes]))
+    log.info("the outlines agree %.2f on one shape, %.2f of it is not in the measured one", agree, bare)
+    if agree < 0.85 or bare < 0.3:  # leaves reach 0.2, a dome 0.5
+        return None, bare
+    shell = to_mesh(gaussian_filter(occ.astype(np.float32), 1.5), origin, v, True, 20000, floor_z, turn)
+    away = cKDTree(np.asarray(m.vertices)).query(shell.triangles_center)[0] > 3 * v
+    shell.update_faces(away)
+    shell.remove_unreferenced_vertices()
+    return ((np.asarray(shell.vertices), np.asarray(shell.faces)) if away.any() else None), bare
+
+
+def snap(m, depths: dict, cams, v: float, turn: np.ndarray, floor_z: float | None = None, outlines=()) -> None:
+    """Move the finished surface onto the measured depths, and its edges onto the outlines in the photos (outlines: (mask, camera, K)).
+    fuse() lets the outlines pull it outwards to keep thin walls closed (about 1 voxel, on every side of every item); here only the
+    points move, so no hole can open. Each point goes by the median over the photos that see it, evened out with its neighbours, which
+    also carry it over spots without a depth."""
     import trimesh
     from scipy import sparse
 
     verts, n = np.array(m.vertices), len(m.vertices)
     normals = trimesh.Trimesh(verts, m.faces, process=False).vertex_normals  # m may still hold those from before to_mesh turned its faces
-    gaps = np.full((len(depths), n), np.nan, np.float32)
-    for row, (i, (d, k)) in zip(gaps, depths.items()):
-        r, t = cams[i][0] @ turn.T, cams[i][1]
+    gaps, sure = np.full((len(depths) + len(outlines), n), np.nan, np.float32), np.zeros((len(depths) + len(outlines), n), np.float32)
+
+    def seen(cam, k, shape):
+        """Pixels and distances of the points, the ones in the photo, and how each faces it (< 0: towards the camera)."""
+        r, t = cam[0] @ turn.T, cam[1]
         uv, z = project(verts, r, t, k)
         with np.errstate(divide="ignore", invalid="ignore"):
-            facing = (normals * (verts + r.T @ t)).sum(1) / z  # < 0: towards the camera
+            facing = (normals * (verts + r.T @ t)).sum(1) / z
         u, w = np.nan_to_num(np.floor(uv + 0.5), nan=-1, posinf=-1, neginf=-1).astype(int).T
-        ok = np.flatnonzero((z > 0) & (facing < -0.35) & (u >= 0) & (w >= 0) & (u < d.shape[1]) & (w < d.shape[0]))
+        return r, z, facing, u, w, (z > 0) & (u >= 0) & (w >= 0) & (u < shape[1]) & (w < shape[0])
+
+    for row, weigh, (i, (d, k, w8)) in zip(gaps, sure, depths.items()):
+        _, z, facing, u, w, ok = seen(cams[i], k, d.shape)
+        ok = np.flatnonzero(ok & (facing < -0.35))
         gap = (d[w[ok], u[ok]] - z[ok]) * facing[ok]
         near = np.abs(gap) < 4 * v  # farther: something in front of it was measured (NaN, no depth, compares False)
         row[ok[near]] = gap[near]
+        weigh[ok[near]] = w8[w[ok[near]], u[ok[near]]]
+    skin = trimesh.sample.sample_surface(m, int(m.area / v**2) + 1, seed=0)[0] if len(outlines) else verts  # corners lie far apart on flat parts
+    for row, weigh, (m8, cam, k) in zip(gaps[len(depths):], sure[len(depths):], outlines):
+        inside = cv2.distanceTransform((m8 > 0).astype(np.uint8), cv2.DIST_L2, 5) - cv2.distanceTransform((m8 == 0).astype(np.uint8), cv2.DIST_L2, 5)
+        r, z, facing, u, w, ok = seen(cam, k, m8.shape)
+        edge = 2 + 0.02 * max(m8.shape)  # no outline ends where the photo does
+        own = _drawn(skin, 2 * v, [(cam[0] @ turn.T, cam[1])], [k], {0: m8.shape[::-1]})[0]  # seen flat from the side, all of a lid
+        rim = cv2.distanceTransform(np.pad(own, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]  # faces like an edge, but only its far rim is one
+        ok[ok] = rim[w[ok], u[ok]] * z[ok] < 2 * v * k[0, 0]
+        ok = np.flatnonzero(ok & (np.abs(facing) < 0.2) & (np.minimum(u, w) > edge) & (u < m8.shape[1] - edge) & (w < m8.shape[0] - edge))
+        gy, gx = cv2.Sobel(inside, -1, 0, 1, scale=1 / 8), cv2.Sobel(inside, -1, 1, 0, scale=1 / 8)
+        out = -(np.stack([gx, gy], -1)[w[ok], u[ok]] * (normals[ok] @ r.T)[:, :2]).sum(1)  # 1: this point's normal leads straight out of the outline
+        gap = (inside[w[ok], u[ok]] - 1.5) * z[ok] / k[0, 0]  # 1.5: the outlines are drawn a little generous
+        near = (out > 0.8) & (np.abs(gap) < 8 * v)  # farther: an edge inside of the item's picture
+        row[ok[near]] = gap[near]
+        weigh[ok[near]] = 1
+    measured = (sure > 0.5).sum(0) >= 3  # then what is only the depth model's word has no say
+    gaps[(sure <= 0.5) & measured] = np.nan
     known = np.isfinite(gaps).sum(0) >= 3
     if not known.any():
         return
@@ -794,7 +884,7 @@ def snap(m, depths: dict, cams, v: float, turn: np.ndarray, floor_z: float | Non
     behind[~found | (np.einsum("nkd,nd->nk", normals[other], normals) > -0.5) | (behind < 0.7 * dist)] = np.inf
     room = np.clip((behind.min(1) - v) / 2, 0, 2 * v)
     out_by = (move * normals).sum(1)
-    move += normals * (np.clip(out_by, -room, 2 * v) - out_by)[:, None]
+    move += normals * (np.clip(out_by, -room, (4 if outlines else 2) * v) - out_by)[:, None]
     if floor_z is not None:  # the flat bottom follows the sides but stays at its height
         above = verts[:, 2] - (floor_z + 0.5 * v)
         move[:, 2] = np.where(above < 0, 0, np.maximum(move[:, 2], -above))

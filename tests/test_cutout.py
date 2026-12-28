@@ -41,8 +41,12 @@ class Fake:
 
 @pytest.fixture
 def scene():
+    return _scene(16)
+
+
+def _scene(n):
     rng, cams, images = np.random.default_rng(0), [], []
-    for i, az in enumerate(np.linspace(0, 2 * np.pi, 16, endpoint=False)):
+    for i, az in enumerate(np.linspace(0, 2 * np.pi, n, endpoint=False)):
         e = np.radians(15 + 30 * (i % 2))
         r, t = look_at(6 * np.array([np.cos(e) * np.sin(az), -np.cos(e) * np.cos(az), np.sin(e)]), np.zeros(3))
         img = np.full((H, W, 3), 90, np.uint8)
@@ -161,6 +165,45 @@ def test_where_the_phone_stopped_looking_the_other_photos_decide(scene):
         assert cutout._iou(masks[i], m) > 0.93
 
 
+def test_a_few_photos_tell_that_the_live_boxes_miss_a_part():
+    """Real ornament under a glass dome, 49 photos: the boxes held one part or another of it. The 12 photos tried were counted as if all
+    49 had been, so what stands there never won."""
+    images, cams, ks, pts = _scene(48)
+    boxes = []
+    for i, c in enumerate(cams):
+        x, y, w, h = cv2.boundingRect(_ball(*c, 1.0))
+        boxes.append([(x, y, w, h // 2), (x, y + h // 2, w, h // 2), (x, y, w // 2, h), (x + w // 2, y, w // 2, h)][i // 4 % 4])
+
+    class InBox(Fake):
+        gpu = True
+
+        def cut(self, seen, box, points, size):
+            (_, red, _), sure = super().cut(seen, box, points, size)
+            inside = np.zeros_like(red)
+            x0, y0, x1, y1 = np.maximum(box, 0).astype(int)
+            inside[y0:y1 + 1, x0:x1 + 1] = red[y0:y1 + 1, x0:x1 + 1]
+            return [inside] * 3, sure
+
+    masks, _, _ = cutout.make_masks(InBox(), images, cams, ks, pts, pts, floor=False, boxes=boxes, stands=(pts[:900], True))
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+
+
+def test_what_stands_there_is_not_exact():
+    """Real clear bottle: the depths ended at its neck and the live boxes from above were far too wide, so the AI was asked about a
+    bottle without its cap, and only once."""
+    images, cams, ks, pts = _scene(24)
+    boxes = [(x - 2 * w, y - h, 5 * w, 3 * h) for x, y, w, h in (cv2.boundingRect(_ball(*c, 1.0)) for c in cams)]
+    model, asked = Fake(), []
+    model.gpu = True
+    cut = model.cut
+    model.cut = lambda seen, box, points, size: asked.append(box[3] - box[1]) or cut(seen, box, points, size)
+    low = pts[:900][pts[:900, 2] < 0.75]
+    masks, _, _ = cutout.make_masks(model, images, cams, ks, pts, pts, floor=False, boxes=boxes, stands=(low, True))
+    full = np.median([cv2.boundingRect(_ball(*c, 1.0))[3] for c in cams])
+    assert np.median(asked[::2]) > full and np.median(asked[1::2]) > 1.3 * full
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+
+
 def test_the_answer_the_model_is_sure_of(scene):
     """Real headphones: with the cloth inside their loop they fill the box just as well, but the model itself had doubts."""
     images, cams, ks, _ = scene
@@ -220,7 +263,7 @@ def test_falls_back_to_colour(scene, monkeypatch):
     images, cams, ks, pts = scene
     right = [_ball(*c, 1.0) for c in cams]
     ask = lambda how="auto": cutout.best(how, lambda: (right, np.full(3, -1.2), np.full(3, 1.2)), images, cams, ks, pts, pts, False)[3]  # noqa: E731
-    assert ask() == "colour"  # no model on this PC (conftest)
+    assert ask() == cutout.NO_AI and ask("colour") == "colour"  # no model on this PC (conftest)
     monkeypatch.setattr(cutout, "load", lambda gpu: Fake())
     assert ask().startswith("AI") and ask("colour") == "colour"
 

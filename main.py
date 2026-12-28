@@ -56,8 +56,8 @@ log = logging.getLogger("main")
 import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
-ALGO = 21  # bump when a stage changes its results, so old caches are rebuilt
-MESH_ALGO = 10
+ALGO = 23  # bump when a stage changes its results, so old caches are rebuilt
+MESH_ALGO = 15
 
 
 def _tty(a) -> bool:
@@ -271,8 +271,8 @@ def _cache_load(path: Path, key: str):
     if not path.exists():
         return None
     try:
-        z = np.load(path, allow_pickle=False)
-        return z if str(z["key"]) == key else None
+        with np.load(path, allow_pickle=False) as z:  # read and closed: Windows can't replace a file that is open
+            return dict(z) if str(z["key"]) == key else None
     except Exception:  # damaged or old cache: just recompute
         return None
 
@@ -334,24 +334,28 @@ def parse_known(text: str | None):
 
 
 NO_SIZE = "No mat found, so the model has no real size. Enter a known size (--known height=120mm) or scan on the mat."
+NO_AI_NOTE = ("The PC had too little free memory for the AI models, or they are not installed, so parts of this model were made the older, rougher way. "
+              "Close other programs and build again.")
 
 
 def apply_known(model: dict, report: dict, known) -> dict:
     """Scale the model so one measured side has its real length, and set the report's size to match. Without the mat
     this gives the model its size; with it, the typed size wins over the measured one. The cached model stays as
     built, so a new measurement is applied in seconds without rebuilding."""
+    import numpy as np
+
     sc = report.setdefault("scale", {})
     warns = report.setdefault("warnings", [])
     has_mat = sc.get("source") == "mat" or sc.pop("from_mat", False)  # a size typed over the mat's can be cleared again
-    v = model["verts"]
-    ext = v.max(0) - v.min(0)
+    v, clear = model["verts"], model["glass_verts"]
+    ext = np.ptp(np.vstack([v, clear]), axis=0)
     side = float(ext.max()) if known and known[0] == "longest" else float(ext[("width", "depth", "height").index(known[0])]) if known else 1.0
     s = known[1] / side if known else 1.0
     real = bool(known) or has_mat
     report["warnings"] = [w for w in warns if w != NO_SIZE] + ([] if real else [NO_SIZE])
     sc.pop("known", None)
     if known:
-        model = {**model, "verts": v * s, "uv_verts": model["uv_verts"] * s, "scaled": True}
+        model = {**model, "verts": v * s, "glass_verts": clear * s, "uv_verts": model["uv_verts"] * s, "scaled": True}
         sc.update(source="known", known=f"{known[0]}={known[1]:g}mm", **({"from_mat": True} if has_mat else {}))
     else:
         sc["source"] = "mat" if has_mat else "none"
@@ -534,6 +538,7 @@ def build(folder: Path, a) -> dict:
     import numpy as np
 
     import cutout
+    import depth
     import export
     import gpu
     import ingest
@@ -565,7 +570,7 @@ def build(folder: Path, a) -> dict:
     mask_dir = folder / "masks"
     zm = _cache_load(cache / "masks.npz", kstep(5))
     masks_edit = ""  # mask PNGs painted since step 5 wrote them
-    if zm is not None and "png" in zm.files and str(zm["png"]) != _masks_hash(mask_dir):
+    if zm is not None and "png" in zm and str(zm["png"]) != _masks_hash(mask_dir):
         masks_edit = _masks_hash(mask_dir)
     kmesh = _key(k0=kstep(6), n=n_long, faces=P["max_faces"], mesh=MESH_ALGO, **({"masks": masks_edit} if masks_edit else {}))  # a known size is applied after the cache
     edited_path = cache / "edited.npz"
@@ -671,7 +676,8 @@ def build(folder: Path, a) -> dict:
         match_path = _slot(cache, "matches", kstep(3))
         z = _cache_load(match_path, kstep(3))
         if z is not None:
-            matches = {(int(i), int(j)): m for (i, j), m in zip(z["pairs"], _unflat(z["m"], z["cnt"]))}
+            every = [((int(i), int(j)), m) for (i, j), m in zip(z["pairs"], _unflat(z["m"], z["cnt"]))]
+            matches, table = dict(every[:int(z["plain"])]), dict(every[int(z["plain"]):])
             extra = _unflat(z["extra"], z["extra_cnt"])
             head = z["head"]
             finish(3, t0, True)
@@ -680,13 +686,15 @@ def build(folder: Path, a) -> dict:
             how = {"ratio": P["ratio"], "min_inliers": P["min_inliers"], "ransac_px": P["ransac_px"], "checks": P["flann_checks"]}
             used = sfm.align_compass(feats, ks, used, _Span(prog, 0, 20), **how)
             head = np.array([np.nan if f.get("heading") is None else f["heading"] for f in used], float)
-            matches = sfm.match_photos(images, feats, ks, used, _Span(prog, 20, 85), **how)
-            extra = sfm.link_high(images, feats, ks, matches, used, _Span(prog, 85, 100), **how)
+            matches = sfm.match_photos(images, feats, ks, used, _Span(prog, 20, 75), **how)
+            table, extra = sfm.link_table(images, feats, ks, matches, used, [f.get("box") and [v * s for v in f["box"]] for f, s in zip(used, to_build)],
+                                          _Span(prog, 75, 95))
+            high = sfm.link_high(images, [(np.vstack([f[0], e]), f[1]) for f, e in zip(feats, extra)], ks, matches, table, used, _Span(prog, 95, 100), **how)
+            extra = [np.vstack(e) for e in zip(extra, high)]
             if not matches:
                 raise UserError("No photos overlap enough. Take photos closer together (each should share most of its view with the next).")
-            keys = sorted(matches)
-            m_f, cnt = _flat([matches[k] for k in keys], np.int64, 2)
-            _cache_save(match_path, kstep(3), pairs=np.array(keys, np.int64), m=m_f, cnt=cnt, head=head,
+            m_f, cnt = _flat([*matches.values(), *table.values()], np.int64, 2)
+            _cache_save(match_path, kstep(3), pairs=np.array([*matches, *table], np.int64), plain=np.array(len(matches)), m=m_f, cnt=cnt, head=head,
                         **dict(zip(("extra", "extra_cnt"), _flat(extra, np.float32, 2))))
             finish(3, t0)
         feats = [(np.vstack([f[0], e]), f[1]) for f, e in zip(feats, extra)]
@@ -704,7 +712,8 @@ def build(folder: Path, a) -> dict:
             scale_source, align_info, apart = str(z["source"]), json.loads(str(z["align"])), json.loads(str(z["apart"]))
             finish(4, t0, True)
         else:
-            tracks = sfm.build_tracks(feats, matches, mat_obs)
+            both = {k: np.vstack([m[k] for m in (matches, table) if k in m]) for k in {**matches, **table}}
+            tracks = sfm.build_tracks(feats, both, mat_obs)
             sensors = [None if np.isnan(h) else (float(h), f.get("elevation") or 0.0) for h, f in zip(head, used)]
             refine = {"auto": not fr["calibrated"], "on": True, "off": False}[P["refine_focal"]]
             rec = sfm.Reconstruction(tracks, ks, sizes, refine_focal=refine, sensors=sensors, pnp_px=P["pnp_px"], pnp_iters=P["pnp_iters"],
@@ -742,7 +751,7 @@ def build(folder: Path, a) -> dict:
                         source=np.array(scale_source), align=np.array(json.dumps(align_info)), apart=np.array(json.dumps(apart)))
             tracks = rec = None
             finish(4, t0)
-        feats = matches = None  # the camera solving was the last to need them (0.2-0.5 GB)
+        feats = matches = table = both = None  # the camera solving was the last to need them (0.2-0.5 GB)
         cams = [(Rs[i], Ts[i]) if reg_mask[i] else None for i in range(n_img)]
         has_mat = scale_source == "mat"
         floor_tol = align_info.get("floor_tol")
@@ -770,6 +779,8 @@ def build(folder: Path, a) -> dict:
         t0 = stage(5)
         z = _cache_load(cache / "masks.npz", kstep(5))
         masks = None
+        if z is not None and str(z["by"]) == cutout.NO_AI and not masks_edit:
+            z = None  # made with too little memory: try again
         if z is not None:
             has = z["has"]
             masks = [cv2.imread(str(mask_dir / f"{Path(names[i]).stem}.png"), cv2.IMREAD_GRAYSCALE) if has[i] else None for i in range(n_img)]
@@ -779,11 +790,18 @@ def build(folder: Path, a) -> dict:
                 lo, hi, cut_by = z["lo"], z["hi"], str(z["by"])
                 finish(5, t0, True)
         if masks is None:
-            obj_pts, lo, hi = find_region()
+            level = has_mat or bool(floor_tol)
+            stands = depth.use(P["cutout"], depth.stands, images, cams, ks, points, obs_pt, obs_img, boxes, level, _Span(prog, 0, 10))
+            try:
+                obj_pts, lo, hi = find_region()
+            except UserError:  # no matched points on a plain or see-through item: what stands there will do
+                if stands is None:
+                    raise
+                obj_pts, lo, hi = stands[0], stands[0].min(0), stands[0].max(0)
             masks, lo, hi, cut_by = cutout.best(
                 P["cutout"], lambda: mesh.make_masks(images, cams, ks, lo, hi, obj_pts, prog, square_mm=a.square_mm if has_mat else None,
                                                      floor=bool(floor_tol), boxes=boxes, box_pad=P["box_pad"]),
-                images, cams, ks, points, obj_pts, has_mat or bool(floor_tol), boxes, prog)
+                images, cams, ks, points, obj_pts, level, boxes, _Span(prog, 10, 100), stands)
             mask_dir.mkdir(exist_ok=True)
             for old in mask_dir.glob("*.png"):
                 old.unlink()
@@ -799,9 +817,12 @@ def build(folder: Path, a) -> dict:
         t0 = stage(6)
         mesh_path = _slot(cache, "mesh", kmesh)
         z = _cache_load(mesh_path, kmesh)
+        if z is not None and str(z["by"]) == depth.NO_AI and not edited_path.exists():
+            z = None  # made with too little memory: try again
         if z is not None:
+            clear = z["glass_verts"], z["glass_faces"]
             verts, faces, voxel, s, shift = z["verts"], z["faces"], float(z["voxel"]), float(z["s"]), z["shift"]
-            turn = z["turn"]
+            turn, shape_by = z["turn"], str(z["by"])
             finish(6, t0, True)
         else:
             min_voxel = 0.0
@@ -810,29 +831,50 @@ def build(folder: Path, a) -> dict:
                 centre = (lo + hi) / 2
                 mmpp = [np.linalg.norm(-c[0].T @ c[1] - centre) / ks[i][0, 0] for i, c in enumerate(cams) if c is not None]
                 min_voxel = 2 * float(np.median(mmpp))
-            occ, origin, voxel = mesh.carve(masks, cams, ks, lo, hi, n_long, min_voxel, _Span(prog, 0, 40), tol_share=P["carve_tol"])
-            occ = mesh.free_space(occ, origin, voxel, points, obs_pt, obs_img, cams, min_hits=P["free_hits"])
-            depths = mesh.depth_maps(images, cams, ks, masks, occ, origin, voxel, P["depth_px"], P["depth_planes"], P["depth_views"],
-                                     progress=_Span(prog, 40, 80))
-            if depths:
-                occ = mesh.fuse(occ, origin, voxel, depths, cams, empty_weight=P["fuse_empty"], progress=_Span(prog, 80, 95))
-                occ -= 1  # -1 inside, 1 air -> 1 inside, 0 air (in place: the grid is large at High)
-                occ *= -0.5
-            else:  # plain, shiny or dark item: too little texture for depth maps, peel by colour instead
+            on_floor = has_mat or bool(floor_tol)
+            seen = depth.use(P["cutout"], depth.measure, images, cams, ks, masks, points, obs_pt, obs_img, lo, hi, on_floor, _Span(prog, 0, 60))
+            if seen:
+                depths, looks, room = seen
+                shape_by = "AI depth"
+                tol = P["carve_tol"] if masks_edit else mesh.tolerance(masks, cams, ks, *room, P["carve_tol"])
+                occ, origin, voxel = mesh.carve(masks, cams, ks, *room, n_long, min_voxel, _Span(prog, 60, 75), tol_share=tol)
+            else:
+                occ, origin, voxel = mesh.carve(masks, cams, ks, lo, hi, n_long, min_voxel, _Span(prog, 0, 40), tol_share=P["carve_tol"])
+                occ = mesh.free_space(occ, origin, voxel, points, obs_pt, obs_img, cams, min_hits=P["free_hits"])
+                depths = mesh.depth_maps(images, cams, ks, masks, occ, origin, voxel, P["depth_px"], P["depth_planes"], P["depth_views"],
+                                         progress=_Span(prog, 40, 80))
+                looks, shape_by = cams, "matching" if P["cutout"] == "colour" else depth.NO_AI
+            turn, floor_z = mesh.stand(depths, looks, on_floor) if depths and not has_mat else (np.eye(3), 0.0)
+            clear, outlines = None, [(m, cams[i], ks[i]) for i, m in enumerate(masks) if m is not None and cams[i] is not None] if seen else ()
+            if not depths:  # plain, shiny or dark item: too little texture for depth maps, peel by colour instead
                 occ = mesh.refine(occ, origin, voxel, cams, ks, images, max_depth_mm=0.12 * float((hi - lo).max()), thresh=P["refine_thresh"],
                                   passes=P["refine_passes"], progress=_Span(prog, 40, 95))
-            on_floor = has_mat or bool(floor_tol)
-            turn, floor_z = mesh.stand(depths, cams, on_floor) if depths and not has_mat else (np.eye(3), 0.0)
-            mm = mesh.to_mesh(occ, origin, voxel, flat_bottom=on_floor or bool(depths), max_faces=P["max_faces"], floor_z=floor_z, turn=turn)
-            if depths:
-                mesh.snap(mm, depths, cams, voxel, turn, floor_z)
+                mm = mesh.to_mesh(occ, origin, voxel, flat_bottom=on_floor, max_faces=P["max_faces"], floor_z=floor_z, turn=turn)
+            for through in (P["fuse_empty"], 1.0) if depths else ():
+                field = mesh.fuse(occ, origin, voxel, depths, looks, empty_weight=through, progress=_Span(prog, 80, 95))
+                field -= 1  # -1 inside, 1 air -> 1 inside, 0 air (in place: the grid is large at High)
+                field *= -0.5
+                if seen:
+                    mesh.add_strands(field, occ)
+                if through != P["fuse_empty"] and field.sum() < 50:
+                    break  # clear all the way through: the first shape is all there is
+                m = mesh.to_mesh(field, origin, voxel, flat_bottom=True, max_faces=P["max_faces"], floor_z=floor_z, turn=turn)
+                del field
+                mesh.snap(m, depths, looks, voxel, turn, floor_z, outlines)
+                clear, bare = mesh.glass(m, masks, cams, ks, *room, turn, floor_z) if seen else (None, 0.0)
+                if clear or through == P["fuse_empty"]:
+                    mm = m
+                if clear or bare < 0.1:
+                    break  # else some photos may have measured a glass and others what is behind it: once more, trusting those
             verts, faces = np.asarray(mm.vertices), np.asarray(mm.faces)
             s, shift = 1.0, np.zeros(3)
             if not has_mat:  # centre on the item with its lowest point at 0
                 b = mm.bounds
                 shift = -np.array([(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, b[0][2]])
             verts = s * (verts + shift)
-            _cache_save(mesh_path, kmesh, verts=verts, faces=faces, voxel=np.array(voxel), s=np.array(s), shift=shift, turn=turn)
+            clear = (np.zeros((0, 3)), np.zeros((0, 3), int)) if clear is None else (s * (clear[0] + shift), clear[1])
+            _cache_save(mesh_path, kmesh, verts=verts, faces=faces, glass_verts=clear[0], glass_faces=clear[1],
+                        voxel=np.array(voxel), s=np.array(s), shift=shift, turn=turn, by=np.array(shape_by))
             finish(6, t0)
         edited = bool(shape_sha)
         if a.mesh:  # a shape edited in Blender takes the carved one's place from here on
@@ -866,7 +908,8 @@ def build(folder: Path, a) -> dict:
         # is it any good? Before painting, so a bad one never replaces an earlier model that is
         prog.update(0, "checking the shape")
         n_used = sum(c is not None for c in cams)
-        verdict = quality.verdict(quality.photo_fit(verts, faces, cams, get_image, outlines, [f.get("box") for f in used]), n_used, n_img,
+        whole = np.vstack([verts, clear[0]])  # with the part one can see through
+        verdict = quality.verdict(quality.photo_fit(whole, np.vstack([faces, clear[1] + len(verts)]), cams, get_image, outlines, [f.get("box") for f in used]), n_used, n_img,
                                   sum(c is not None and o for c, o in zip(cams, has_outline)), mesh.coverage_warning(cams, (verts.max(0) + verts.min(0)) / 2))
         if edited and verdict["status"] == quality.FAILED:  # the user's own shape may differ from the photos on purpose
             verdict["status"] = quality.USABLE
@@ -890,14 +933,16 @@ def build(folder: Path, a) -> dict:
         else:
             vcol, v2, ind, uvs, tex8 = mesh.bake_texture(tm, cams, get_image, voxel, tex_size, prog)
             model = {"verts": verts, "faces": faces, "vcol": vcol, "uv_verts": v2, "uv_faces": ind,
-                     "uvs": uvs, "texture": tex8, "scaled": scale_source != "none", "key": kmodel}
+                     "glass_verts": clear[0], "glass_faces": clear[1], "uvs": uvs, "texture": tex8, "scaled": scale_source != "none", "key": kmodel}
             export.save_model(model, model_path)
             finish(7, t0)
+        if NO_AI_NOTE not in warnings and (cut_by == cutout.NO_AI or shape_by == depth.NO_AI):
+            warnings.append(NO_AI_NOTE)
         if gpu.problem:
             warnings.append(f"The graphics card could not be used for all of this build, so the processor did that part ({gpu.problem}).")
 
         # report (written before exporting, so a failed export never loses it)
-        ext = verts.max(0) - verts.min(0)
+        ext = whole.max(0) - whole.min(0)
         unit = "mm" if scale_source != "none" else "units"
         if scale_source == "none":
             warnings.append(NO_SIZE)
@@ -914,7 +959,7 @@ def build(folder: Path, a) -> dict:
             "scale": {"source": scale_source, **align_info}, "voxel": float(voxel),
             "photos": {"used": n_used, "total": len(fmeta) + len(scan.get("rejected", [])), "rejected": rejected, "groups": 1 + len(apart)},
             "calibrated": bool(fr["calibrated"]), "reprojection_px": round(rms, 2),
-            "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "cutout": cut_by, "warnings": warnings, "edited_shape": edited,
+            "triangles": int(len(faces)), "texture": tex_size, "verdict": verdict, "cutout": cut_by, "shape": shape_by, "warnings": warnings, "edited_shape": edited,
             "params": {k: v for k, v in P.items() if v != params.default(k, a.quality)},
         }
         cam_list = []
