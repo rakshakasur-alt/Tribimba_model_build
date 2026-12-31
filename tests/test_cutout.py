@@ -1,5 +1,10 @@
 """The AI cut-out: which of the model's answers is taken, how the photos correct each other, and the way back to colour."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -458,6 +463,16 @@ def test_the_real_model_finds_a_patterned_ball():
     answers, sure = m.cut(m.look(img), np.array([200.0, 90, 460, 350]), np.array([[330.0, 220], [300, 200], [360, 250], [330, 180]]), (W, H))
     fits = [cutout._iou(a, ball) for a in answers]
     assert max(fits) > 0.95 and fits[int(np.argmax(sure))] > 0.85 and 0 < sure.max() <= 1.05  # the surest answer is not always its best: make_masks asks the other photos
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not all((cutout.folder() / f).exists() for f in cutout.FILES), reason="Linux with the AI files only")
+def test_the_real_model_reads_no_memory_it_gave_back():
+    """Linux fills such memory with junk when asked to (MALLOC_PERTURB_): the answer must stay the same. It was garbage in one start of four."""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import cutout, numpy as np; "
+            "print([float(np.abs(a).mean()) for a in cutout.Model().encoder.run(None, {'pixel_values': np.zeros((1, 3, 896, 896), np.float32)})])")
+    said = [subprocess.run([sys.executable, "-c", code, str(Path(cutout.__file__).parent)], env={**os.environ, "MALLOC_PERTURB_": junk},
+                           capture_output=True, text=True, check=True).stdout.splitlines()[-1] for junk in ("0", "90", "255")]
+    assert len(set(said)) == 1 and "nan" not in said[0], said
 
 
 def test_the_vote_leaves_out_what_does_not_fit(scene):
