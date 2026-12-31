@@ -34,6 +34,7 @@ import hashlib  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
+import os  # noqa: E402
 import shutil  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -1216,6 +1217,9 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     """Run a command. Returns the exit code: 0 done, 1 unexpected error, 2 something the user can put right, 130 stopped with Ctrl+C."""
     a = parser().parse_args(argv)
+    # the installed Windows app has no console: when a script starts it there is nowhere to write to and nobody to ask
+    sys.stdin = sys.stdin or io.StringIO()
+    sys.stdout, sys.stderr = (stream or open(os.devnull, "w", encoding="utf-8") for stream in (sys.stdout, sys.stderr))
     for stream in (sys.stdout, sys.stderr):  # output piped to a file on Windows is cp1252: "·", "²", "✓" must not crash a build
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")

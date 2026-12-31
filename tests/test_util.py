@@ -128,3 +128,12 @@ def test_a_question_nobody_can_answer(monkeypatch):
 
     monkeypatch.setattr("builtins.input", nobody)
     assert main._ask("Build anyway?") == ""
+
+
+def test_commands_work_without_a_console(monkeypatch):
+    """The installed Windows app has none: a script that ran `Photogrammetry.exe --cli build` got an error at the first line of progress."""
+    for stream in ("stdin", "stdout", "stderr"):
+        monkeypatch.setattr(sys, stream, None)
+    assert main.main(["check"]) == 0
+    util.Progress(8).start(1, "Loading photos")
+    assert not main._tty(None)
