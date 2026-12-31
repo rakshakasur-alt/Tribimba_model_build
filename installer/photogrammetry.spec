@@ -1,6 +1,8 @@
 # PyInstaller one-folder build:  pyinstaller installer/photogrammetry.spec   (from the project folder; paths below start at this file)
 # The same Photogrammetry.exe runs the window, and (with --cli) the build/export jobs the window starts.
 # Add-ons (usd-core, pillow-heif) are deliberately NOT bundled; the app downloads them on request.
+import sys
+
 from PyInstaller.utils.hooks import collect_submodules
 
 hidden = ["main", "lxml.etree", "skimage.measure", "scipy.optimize", "scipy.sparse.csgraph", "xatlas", "fast_simplification", "psutil",
@@ -9,7 +11,7 @@ hidden = ["main", "lxml.etree", "skimage.measure", "scipy.optimize", "scipy.spar
 a = Analysis(
     ["../src/app.py"],
     pathex=["../src"],
-    binaries=[("../src/core/*.dll", "core")],  # python src/native.py compiles them first
+    binaries=[("../src/core/*.dll" if sys.platform == "win32" else "../src/core/*.so", "core")],  # python src/native.py compiles them first
     datas=[("../src/viewer.qml", "."), ("../src/phone.html", "."), ("../docs/*.md", "docs"), ("../README.md", "."), ("../LICENSE", "."), ("../THIRD_PARTY_NOTICES.txt", "."),
            ("../src/models/*.onnx*", "models")],  # python src/cutout.py downloads them first
     hiddenimports=hidden,

@@ -50,7 +50,7 @@ def peak_run(cmd, log: Path) -> tuple[int, dict[str, float]]:
     """Exit code and, per build stage, the peak memory (GB, with what was swapped out) of a build and its children."""
     peaks: dict[str, int] = {}
     with open(log, "wb") as f:
-        p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "APPDATA": str(HERE / ".appdata")})
+        p = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "APPDATA": str(HERE / ".appdata"), "XDG_DATA_HOME": str(HERE / ".appdata")})
         while p.poll() is None:
             total = 0
             try:
@@ -60,7 +60,7 @@ def peak_run(cmd, log: Path) -> tuple[int, dict[str, float]]:
             for q in running:
                 try:
                     m = q.memory_info()
-                    total += getattr(m, "private", m.rss)
+                    total += m.private if hasattr(m, "private") else m.rss - m.shared  # Linux: without the libraries, as on Windows
                 except psutil.Error:
                     pass
             stage = re.findall(rb'"name": "([^"]+)"', log.read_bytes()[-2000:]) or [b"Starting"]

@@ -161,3 +161,20 @@ def test_the_documents_the_window_opens_are_there():
         assert (app.ROOT / f).is_file()
     packed = (app.ROOT / "installer" / "photogrammetry.spec").read_text("utf-8")
     assert '("../docs/*.md", "docs")' in packed and '("../THIRD_PARTY_NOTICES.txt", ".")' in packed
+
+
+def test_the_graphics_card_box_is_off_where_it_can_do_nothing(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+
+    import app
+
+    s = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    s.setValue("use_gpu", "true")
+    s.setValue("scans_dir", str(tmp_path))
+    monkeypatch.setattr(app, "settings", lambda: s)
+    for works in (True, False):  # Windows, Linux
+        monkeypatch.setattr(app, "GPU_WORKS", works)
+        w = app.MainWindow()
+        w.update_buttons()
+        assert w.gpu_box.isChecked() is works and w.gpu_box.isEnabled() is works
+        w.deleteLater()

@@ -155,7 +155,8 @@ def test_build_without_mat_then_one_measurement(scan, tmp_path):
 
     assert main.main(args + ["--known", "longest=240mm"]) == 0  # a new measurement: cached, only rescaled
     rep = read_json(scan / "out" / "report.json")
-    assert rep["total_s"] < 30 and abs(max(rep["size"]["width"], rep["size"]["depth"]) - 240) < 0.1  # which side is the width is arbitrary too
+    assert not {"Finding features", "Solving cameras", "Carving the shape"} & set(rep["times_s"]), rep["times_s"]
+    assert abs(max(rep["size"]["width"], rep["size"]["depth"]) - 240) < 0.1  # which side is the width is arbitrary too
     assert main.main(["export", str(scan), "--formats", "ply", "--to", str(tmp_path)]) == 0
     v = trimesh.load(tmp_path / "cup.ply", process=False).vertices
     assert abs(np.ptp(v[:, :2], axis=0).max() - 240) < 0.5  # re-export keeps the measured size

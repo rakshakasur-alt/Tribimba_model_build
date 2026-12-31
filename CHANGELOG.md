@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Works on Linux** (64-bit Intel or AMD, from source; tested on Ubuntu 24.04). The installation failed there, because one package exists for Windows only.
+  *Use graphics card* is greyed out on Linux, since it needs DirectX, and the PC check gives the firewall hint that fits the system.
 - **The project folder has a new order.** The program is in `src/`, slow measurements in `benchmarks/`, guides in `docs/`, sample scripts in `examples/`, and all
   packaging in `installer/`. From source the app now starts with `python src/app.py`, the command line with `python src/main.py`. Scans, settings and models are
   not affected. **Help → User guide** opens the guide in `docs/`.

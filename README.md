@@ -5,7 +5,7 @@
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3119/)
 
 **Turn photos, a video or a live phone camera into a measured, textured 3D model, on a normal PC without a graphics card.**
-Everything runs on your computer. Nothing is uploaded, and there is no account.
+For Windows and Linux. Everything runs on your computer. Nothing is uploaded, and there is no account.
 
 ![Two photos of a bowl of curry, the 3D model from the same places, and its shape without colours](docs/images/demo.jpg)
 
@@ -45,7 +45,7 @@ It is tuned for things that stand on a table, and first of all for **filled dish
 - **Every model is checked** against its own photos and called *good*, *usable* or *failed*, with what to do about it.
 - **Step by step.** Stop after any of the 8 steps, look at the result, change a setting, paint on a mask or edit the shape in Blender, then go on.
 - **Exports:** GLB, OBJ, PLY, STL, 3MF, and USDZ as an add-on.
-- **Optional graphics card.** One tick box moves the AI models onto it. Without the tick the card is not touched.
+- **Optional graphics card** (Windows). One tick box moves the AI models onto it. Without the tick the card is not touched.
 - **A full command line**, so that other programs can drive it.
 
 ## Requirements
@@ -57,11 +57,9 @@ It is tuned for things that stand on a table, and first of all for **filled dish
 | Free disk   | 2 GB                         | 5 GB        |
 | Graphics    | built in, DirectX 11 / OpenGL 3.3 (for the 3D preview only) | |
 | Screen      | 1366 × 768                   |             |
-| System      | Windows 10/11 64-bit         |             |
+| System      | Windows 10/11 64-bit, or Linux 64-bit (from source) | |
 
 A phone is optional; any recent Android or iPhone browser will do. **Tools → Check my PC** tells you how your PC does.
-
-The code is written for Linux too, but see the note under [Install from source](#install-from-source).
 
 ## Install
 
@@ -73,15 +71,33 @@ choose *More info → Run anyway*.
 
 ### Install from source
 
-You need [Git](https://git-scm.com) and [Python 3.11](https://www.python.org/downloads/release/python-3119/) (the add-ons and the pinned packages are tested with this version).
+You need [Git](https://git-scm.com) and [Python 3.11](https://www.python.org/downloads/release/python-3119/); the packages and add-ons are pinned and tested with this version.
+
+**Windows**
 
 ```
 git clone https://github.com/rakshakasur-alt/photogrammetry.git
 cd photogrammetry
 python -m venv .venv
 .venv\Scripts\activate
-pip install -r requirements.txt
+```
 
+**Linux** (64-bit Intel or AMD. Tested on Ubuntu 24.04; it needs glibc 2.34 or newer, as in Ubuntu 22.04 and Debian 12)
+
+```
+sudo add-apt-repository ppa:deadsnakes/ppa      # Ubuntu only: it has no Python 3.11 of its own
+sudo apt install git python3.11-venv libegl1 libgl1 libdbus-1-3 libfontconfig1 libsm6 libxext6 libxkbcommon-x11-0 \
+     libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1
+git clone https://github.com/rakshakasur-alt/photogrammetry.git
+cd photogrammetry
+python3.11 -m venv .venv
+source .venv/bin/activate
+```
+
+**Then, on both**
+
+```
+pip install -r requirements.txt
 python src/cutout.py            # downloads the AI models, once (94 MB)
 pip install ziglang==0.17.1
 python src/native.py            # compiles the C++ part, once (about a minute)
@@ -90,8 +106,10 @@ python src/main.py check        # is everything there?
 python src/app.py               # start the app
 ```
 
-> **Linux:** the pinned `onnxruntime-directml` exists for Windows only. Put `onnxruntime==1.24.4` in its place in `requirements.txt`, and activate
-> with `source .venv/bin/activate`. The AI models then run on the processor. This way is not tested yet; reports are welcome.
+On Linux the AI models always run on the processor: **Use graphics card** needs DirectX 12, so the box is greyed out there. If the phone can't open the
+page, allow the port in your firewall: `sudo ufw allow 8443/tcp`.
+
+macOS is not supported.
 
 ## Quick start
 
@@ -166,7 +184,7 @@ benchmarks/     how true, fast and small are the models: slow measurements, not 
 examples/       ready-to-run scripts
 docs/           guides
 tools/          make the AI model files from the published weights
-installer/      Windows package: PyInstaller and Inno Setup
+installer/      packaging: PyInstaller, and Inno Setup for Windows
 .github/        CI, release workflow, issue and pull request forms
 ```
 

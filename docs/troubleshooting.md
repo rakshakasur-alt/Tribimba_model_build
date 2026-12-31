@@ -4,7 +4,9 @@
 
 | Problem | Fix |
 |---|---|
-| Phone can't open the page | Same Wi-Fi? Allow the app on private networks in Windows Firewall; port in use → Settings → port |
+| Phone can't open the page | Same Wi-Fi? Windows: allow the app on private networks in the firewall. Linux: `sudo ufw allow 8443/tcp`. Port in use → Settings → port |
+| Linux: `cannot open shared object file`, or `could not load the Qt platform plugin "xcb"` | A system library is missing: install the packages listed in the README under *Install from source* |
+| **Use graphics card** is greyed out | It needs DirectX 12, so it works on Windows only. On Linux the AI models run on the processor |
 | "Only N photos could be placed" | Item too plain/shiny/dark: add light, put the mat under it, take photos closer together |
 | "More photos are needed" after a scan | Leave the item and the light as they are, press **Add photos** and walk to the grey parts of the ring |
 | Checked as **Failed** or **Usable** | The list under the size says what is wrong and what to do. Failed: a side was never photographed, background was built with the item, or the model doesn't match the photos |

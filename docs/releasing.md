@@ -33,6 +33,8 @@ ISCC.exe /DAppVersion=1.0.0 installer\setup.iss                          # Inno 
 
 Start `dist/Photogrammetry/Photogrammetry.exe` on a PC without Python before you publish it.
 
+On Linux, first `sudo apt install binutils libpython3.11`; then the same first four commands make `dist/Photogrammetry/Photogrammetry` (0.9 GB) for that system and newer ones. The release workflow builds the Windows installer only.
+
 ## New AI model files
 
 `tools/export_cutout.py` and `tools/export_depth.py` make them from the published weights; the head of each file says what they need. Put the results into the branch, then

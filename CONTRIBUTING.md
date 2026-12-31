@@ -23,13 +23,13 @@ Security problems do not belong in an issue: see [SECURITY.md](SECURITY.md).
 
 ## Set up
 
-Windows 10 or 11, Python 3.11, Git.
+Windows 10/11 or Linux, Python 3.11, Git. On Linux, first install the system packages listed in the [README](README.md#install-from-source).
 
 ```
 git clone https://github.com/rakshakasur-alt/photogrammetry.git
 cd photogrammetry
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\activate                 # Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt    # the app's packages, pytest, ruff and the C++ compiler (ziglang)
 python src/native.py                   # compile the C++ part
 python src/cutout.py                   # download the AI models (94 MB); the tests run without them
@@ -83,7 +83,7 @@ Check that it works: `python src/main.py check`, then `python -m pytest`.
 `tests/` holds one file per module, plus `test_pipeline.py`, which draws a scan of a box and builds it from start to end.
 
 - A bug fix comes with a test that fails without it.
-- Tests use synthetic photos and known shapes, need no network and no graphics card, and give the same result every time.
+- CI runs all tests on Windows and on Ubuntu. Tests use synthetic photos and known shapes, need no network and no graphics card, and give the same result every time.
 - `conftest.py` switches the AI models off and points the settings to a folder of their own. `test_cutout.py` and `test_depth.py` test the code around the models.
 
 ## Measuring models

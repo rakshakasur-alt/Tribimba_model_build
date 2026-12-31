@@ -77,6 +77,7 @@ from util import APP_NAME, STAGES, __version__, app_data_dir, atomic_write_bytes
 
 log = logging.getLogger("app")
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+GPU_WORKS = sys.platform == "win32"  # the AI models reach the graphics card through DirectX
 ROOT = HERE if getattr(sys, "frozen", False) else HERE.parent  # the documents: packed next to the program, or one folder above src/
 FORMATS = ["ply", "glb", "obj", "usdz", "stl", "3mf"]
 DEFAULT_FORMATS = ["ply", "glb", "stl"]  # same as export.DEFAULT (the app does not import export at start)
@@ -1389,11 +1390,12 @@ class MainWindow(QMainWindow):
         self.p_group.buttonClicked.connect(lambda _: self.update_buttons())
         pw.addSpacing(12)
         self.gpu_box = QCheckBox("Use graphics card (GPU)")
-        self.gpu_box.setChecked(s.value("use_gpu", "false") == "true")
+        self.gpu_box.setChecked(GPU_WORKS and s.value("use_gpu", "false") == "true")
         self.gpu_box.toggled.connect(lambda on: (settings().setValue("use_gpu", "true" if on else "false"), self.update_buttons()))  # the time needed changes with it
         self.gpu_box.setToolTip("Ticked: the AI models run on the graphics card (DirectX 12) and the rest on all cores the power setting allows. Quicker, needs 1 GB more memory.\n"
                                 "Only for PCs with a card of their own (NVIDIA, AMD): graphics built into the processor are slower than the processor.\n"
-                                "Not ticked: the graphics card is not touched, and the build takes two cores at most.")
+                                "Not ticked: the graphics card is not touched, and the build takes two cores at most." if GPU_WORKS else
+                                "Only on Windows: it needs DirectX 12. Here the AI models run on the processor.")
         pw.addWidget(self.gpu_box)
         pw.addStretch()
         cl.addLayout(pw)
@@ -1730,7 +1732,7 @@ class MainWindow(QMainWindow):
         busy = self.build_job is not None
         for b in self.q_group.buttons() + self.p_group.buttons():
             b.setEnabled(not busy and not (b.property("v") == "high" and not syscheck.recommend()["high_allowed"]))
-        self.gpu_box.setEnabled(not busy)
+        self.gpu_box.setEnabled(GPU_WORKS and not busy)
         p = self.current
         if busy:
             self.build_btn.setText("Cancel")

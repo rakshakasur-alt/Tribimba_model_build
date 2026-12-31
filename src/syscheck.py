@@ -117,7 +117,8 @@ def check_pc(scans_dir: Path, port: int = 8443, gui_info: dict | None = None) ->
 
     ip = lan_ip()
     add("Network for phone", "ok" if ip else "warn", ip or "no Wi-Fi/LAN address",
-        "Windows asks once to allow the app on the network: choose 'Allow on private networks'." if ip else
+        ("Windows asks once to allow the app on the network: choose 'Allow on private networks'." if platform.system() == "Windows" else
+         f"If the phone can't open the page, allow the port in your firewall, e.g.: sudo ufw allow {port}/tcp") if ip else
         "Connect the PC and the phone to the same Wi-Fi (or the PC to the phone's hotspot).")
     pf = port_free(port)
     add(f"Port {port}", "ok" if pf else "fail", "free" if pf else "in use", "" if pf else "Close the other program using it, or change the port in Settings.")

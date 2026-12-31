@@ -361,7 +361,8 @@ def parse_known(text: str | None):
 NO_SIZE = "No mat found, so the model has no real size. Enter a known size (--known height=120mm) or scan on the mat."
 NO_AI_NOTE = ("The PC had too little free memory for the AI models, or they are not installed, so parts of this model were made the older, rougher way. "
               "Close other programs and build again.")
-NO_CARD_NOTE = "The graphics card could not run the AI models, so the processor did it. The model is as good, it only took longer. Updating the graphics driver may help."
+NO_CARD_NOTE = ("The graphics card could not run the AI models, so the processor did it. The model is as good, it only took longer. "
+                + ("Updating the graphics driver may help." if sys.platform == "win32" else "Only Windows can use the card for this."))
 
 
 def apply_known(model: dict, report: dict, known) -> dict:

@@ -42,7 +42,7 @@ The window has three panels, like Meshroom: **Projects** (your scans), **Images*
 the ones the last build could not use, double-click opens one) and the **3D view**, which follows a build live: the
 points and cameras after step 4, the shape after step 6, the textured model after step 7. Quality, power, Build, the
 export formats, the build stages and the size/warnings are in the strip underneath. **View → Dark mode** switches the
-theme (otherwise it follows Windows).
+theme (otherwise it follows the system).
 
 **No mat?** Tick **I don't have the mat** in New scan (it's remembered). Put the item on a table with some
 pattern (a patterned tablecloth, wood grain, a newspaper): the app finds the table and gives the model a flat
@@ -61,7 +61,7 @@ You can also import photos, a folder or a video (Import menu, or drag and drop o
 - Phone and PC must be on the **same Wi-Fi** (or the PC on the phone's hotspot).
 - The page uses HTTPS with a certificate made on your PC, so the phone shows a one-time "not secure" warning:
   choose *Advanced → Proceed*. The camera only works on HTTPS pages.
-- Windows asks once whether to allow the app on the network: choose **Allow on private networks**.
+- Windows asks once whether to allow the app on the network: choose **Allow on private networks**. On Linux with a firewall: `sudo ufw allow 8443/tcp`.
 - The app always uses the phone's **main** rear camera (not ultra-wide or telephoto). If the guess is wrong, pick
   the camera on the phone page.
 - Live video is checked in memory and thrown away; only the auto-saved keyframes are kept.
@@ -128,7 +128,7 @@ it, and go on:
 
 ## Graphics card
 
-**Use graphics card (GPU)** (tick box next to Power, off by default; `--gpu` on the command line). Not ticked: the build does not touch the
+**Use graphics card (GPU)** (Windows only; tick box next to Power, off by default; `--gpu` on the command line). Not ticked: the build does not touch the
 graphics card and takes two cores at most. Ticked: the AI models run on the graphics card (DirectX 12; on a laptop with two, the faster one), the
 rest of the build on all cores the power setting allows. That is quicker and needs about 1 GB more memory; the model is just as good. Graphics built into
 the processor (most Intel ones) are slower than the processor itself: tick the box only on a PC with a card of its own. If the card fails, the

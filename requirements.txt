@@ -1,4 +1,4 @@
-# Runtime dependencies, pinned (tested together on Python 3.11, Windows 11).
+# Runtime dependencies, pinned (tested together on Python 3.11, Windows 11 and Ubuntu 24.04).
 # Optional features (USDZ export: usd-core, HEIC photos: pillow-heif) are NOT here: they are in-app add-ons.
 cffi==2.1.1
 cryptography==51.0.1
@@ -10,7 +10,8 @@ lxml==6.2.1
 mpmath==1.3.0
 networkx==3.6.1
 numpy==2.4.6
-onnxruntime-directml==1.24.4
+onnxruntime==1.24.4; sys_platform != "win32"
+onnxruntime-directml==1.24.4; sys_platform == "win32"  # the same, and it can use the graphics card
 opencv-python==5.1.0.95
 packaging==26.4
 pillow==13.0.0

@@ -38,6 +38,8 @@ the item's size, model against item and item against model together (in brackets
 | curry, two real cores (as the app builds without the card) | 99.6 % (95.9) | 0 | 155 s | 1.01 GB |
 | curry, box "Use graphics card" ticked (RTX 3050, 12 threads) | 99.7 % (95.7) | 0 | 100 s | 2.20 GB |
 
+The same five dishes on Linux (Ubuntu 24.04 in WSL, two cores, 3.7 GB): curry 98.1 %, dinner 93.7 %, plate 96.3 %, white 97.4 %, thali 93.6 % true (1 hole, as on Windows); 153 to 189 s, 1.06 to 1.17 GB. The curry bowl is as true as on Windows: `truth.py` had lined this almost round item up half a turn wrong; the right way round both reach 99.8 %.
+
 | # | Target | Now |
 |---|---|---|
 | 1 | One engine | met: curry 99.7 % and 154.9 mm wide with all AI models on the graphics card, 99.6 % and 155.6 mm without it |

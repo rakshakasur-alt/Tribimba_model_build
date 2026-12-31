@@ -90,3 +90,11 @@ def test_stop_invalidates_the_qr(server):
     old = server.token
     server.stop()
     assert server.token != old
+
+
+def test_the_network_hint_fits_the_system(monkeypatch, tmp_path):
+    monkeypatch.setattr(syscheck, "lan_ip", lambda: "192.168.1.2")
+    for system, word in (("Windows", "Allow on private networks"), ("Linux", "ufw allow 8443/tcp")):
+        monkeypatch.setattr(syscheck.platform, "system", lambda system=system: system)
+        (hint,) = (r["fix"] for r in syscheck.check_pc(tmp_path) if r["name"] == "Network for phone")
+        assert word in hint

@@ -21,7 +21,7 @@ Add `--help` to any command for all of its options.
 |---|---|
 | `--quality draft\|normal\|high` | Photo size, detail and texture size, see the table below. Default: `normal` |
 | `--power full\|balanced\|cool` | How hard the PC works. `cool` is for thin laptops and battery. Default: `balanced` |
-| `--gpu`, `--no-gpu` | AI models on the graphics card, the rest on all cores `--power` allows. Default: off, two cores at most |
+| `--gpu`, `--no-gpu` | AI models on the graphics card, the rest on all cores `--power` allows. Default: off, two cores at most. The card itself is used on Windows only |
 | `--formats ply,glb,obj,usdz,stl,3mf` | What to write, or `all`. USDZ needs its add-on |
 | `-o FOLDER` | Write the files there, named after the scan, instead of into the scan's `out/` |
 | `--known height=120mm` | Real size when there is no mat; also `longest=15cm`, or inches |
