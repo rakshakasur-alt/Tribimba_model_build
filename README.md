@@ -1,6 +1,6 @@
 # Photogrammetry
 
-[![CI](https://github.com/rakshakasur-alt/photogrammetry/actions/workflows/ci.yml/badge.svg)](https://github.com/rakshakasur-alt/photogrammetry/actions/workflows/ci.yml)
+[![CI](https://github.com/rakshakasur-alt/Tribimba_model_build/actions/workflows/ci.yml/badge.svg)](https://github.com/rakshakasur-alt/Tribimba_model_build/actions/workflows/ci.yml)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3119/)
 
@@ -66,7 +66,7 @@ A phone is optional; any recent Android or iPhone browser will do. **Tools → C
 ### Windows installer
 
 There is no published release yet; until then, [install from source](#install-from-source). Once there is one, get `PhotogrammetrySetup-<version>.exe` from the
-[releases page](https://github.com/rakshakasur-alt/photogrammetry/releases) and run it. No admin rights are needed; it installs for you only, unless you choose "all users". Windows may show a SmartScreen notice for a new publisher: check that the publisher name is right, then
+[releases page](https://github.com/rakshakasur-alt/Tribimba_model_build/releases) and run it. No admin rights are needed; it installs for you only, unless you choose "all users". Windows may show a SmartScreen notice for a new publisher: check that the publisher name is right, then
 choose *More info → Run anyway*.
 
 ### Install from source
@@ -76,8 +76,8 @@ You need [Git](https://git-scm.com) and [Python 3.11](https://www.python.org/dow
 **Windows**
 
 ```
-git clone https://github.com/rakshakasur-alt/photogrammetry.git
-cd photogrammetry
+git clone https://github.com/rakshakasur-alt/Tribimba_model_build.git
+cd Tribimba_model_build
 python -m venv .venv
 .venv\Scripts\activate
 ```
@@ -88,8 +88,8 @@ python -m venv .venv
 sudo add-apt-repository ppa:deadsnakes/ppa      # Ubuntu only: it has no Python 3.11 of its own
 sudo apt install git python3.11-venv libegl1 libgl1 libdbus-1-3 libfontconfig1 libsm6 libxext6 libxkbcommon-x11-0 \
      libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1
-git clone https://github.com/rakshakasur-alt/photogrammetry.git
-cd photogrammetry
+git clone https://github.com/rakshakasur-alt/Tribimba_model_build.git
+cd Tribimba_model_build
 python3.11 -m venv .venv
 source .venv/bin/activate
 ```

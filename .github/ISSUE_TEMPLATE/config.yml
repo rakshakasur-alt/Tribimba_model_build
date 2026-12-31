@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Troubleshooting and known limits
-    url: https://github.com/rakshakasur-alt/photogrammetry/blob/master/docs/troubleshooting.md
+    url: https://github.com/rakshakasur-alt/Tribimba_model_build/blob/main/docs/troubleshooting.md
     about: Many problems have an answer here.
   - name: Security problem
-    url: https://github.com/rakshakasur-alt/photogrammetry/blob/master/SECURITY.md
+    url: https://github.com/rakshakasur-alt/Tribimba_model_build/blob/main/SECURITY.md
     about: Please don't describe it in a public issue.

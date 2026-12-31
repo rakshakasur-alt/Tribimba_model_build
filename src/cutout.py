@@ -20,7 +20,7 @@ import syscheck
 import track
 
 log = logging.getLogger(__name__)
-OURS = "https://raw.githubusercontent.com/rakshakasur-alt/photogrammetry/models-1/"  # a branch that holds only the files made with tools/
+OURS = "https://raw.githubusercontent.com/rakshakasur-alt/Tribimba_model_build/models-1/"  # a branch that holds only the files made with tools/
 FILES = {  # sha256; by tools/export_cutout.py
     "sam21_tiny_896_encoder.onnx": "3e4d92f3f1b7ded3cb249070d5376c4cf18aa25af1ff3f2eda9d13271c319966",
     "sam21_tiny_896_decoder.onnx": "b123171f289817c14626f08e74a64a1d3e1a96ee020182695071e5edfa4ce5c9",

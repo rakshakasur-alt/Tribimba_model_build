@@ -14,7 +14,7 @@ Thank you for helping. Bug reports, scans that went wrong, documentation and cod
 
 ## Report a bug or a bad model
 
-Open an [issue](https://github.com/rakshakasur-alt/photogrammetry/issues) with the form that fits. For a bad model the most useful things are
+Open an [issue](https://github.com/rakshakasur-alt/Tribimba_model_build/issues) with the form that fits. For a bad model the most useful things are
 `out/report.json` and `build.log` from the scan folder, or the zip from **Help → Report a problem**. It holds no photos.
 
 Photos of an item help a lot, but they are yours: add them only if you want everybody to see them.
@@ -26,8 +26,8 @@ Security problems do not belong in an issue: see [SECURITY.md](SECURITY.md).
 Windows 10/11 or Linux, Python 3.11, Git. On Linux, first install the system packages listed in the [README](README.md#install-from-source).
 
 ```
-git clone https://github.com/rakshakasur-alt/photogrammetry.git
-cd photogrammetry
+git clone https://github.com/rakshakasur-alt/Tribimba_model_build.git
+cd Tribimba_model_build
 python -m venv .venv
 .venv\Scripts\activate                 # Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt    # the app's packages, pytest, ruff and the C++ compiler (ziglang)
@@ -101,7 +101,7 @@ Judge on `curry`, `dinner`, `thali` and `plate` first, then the rest. Compare nu
 
 ## Submit a change
 
-1. Create a branch from `master`: `git switch -c short-name-of-the-change`.
+1. Create a branch from `main`: `git switch -c short-name-of-the-change`.
 2. Make small commits. The first line says what is different for the user, in the present tense: *"A napkin under a plate is left out"*.
 3. Run `ruff check .` and `pytest`.
 4. Add a line under *Unreleased* in [CHANGELOG.md](CHANGELOG.md) when users notice the change, and update the guides in `docs/`.

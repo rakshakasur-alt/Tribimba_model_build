@@ -4,7 +4,7 @@ For maintainers. A version tag builds, tests, signs and publishes the Windows in
 
 ## Before
 
-1. All tests pass on `master`, and `ruff check .` is clean.
+1. All tests pass on `main`, and `ruff check .` is clean.
 2. `python benchmarks/truth.py --work <empty folder> --cores 2`: no known item got worse than in [targets.md](targets.md).
 3. Scan a real item with the phone and build it, with and without **Use graphics card**.
 4. The AI model files listed in `src/cutout.py` (`FILES`, `DEPTH_FILES`) lie in the `models-1` branch. Test it: delete `src/models` and run `python src/cutout.py`.
