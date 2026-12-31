@@ -38,6 +38,10 @@ def test_carving_a_sphere():
     assert vol * 0.9 < m.volume < vol * 1.3  # visual hull from 24 views is a little larger than the sphere
     assert np.allclose(m.bounds.mean(0), CENTRE, atol=3)
     assert np.allclose(m.bounds[1] - m.bounds[0], 2 * R_MM, rtol=0.1)
+    # far from the item few photos look, so no outline cuts anything off there: the scraps are not the item
+    occ, origin, v = mesh.carve(masks, cams, [K] * len(cams), CENTRE - 250, CENTRE + 250, 64)
+    assert np.allclose(origin + np.argwhere(occ).min(0) * v, CENTRE - R_MM, atol=2 * v)
+    assert np.allclose(origin + (np.argwhere(occ).max(0) + 1) * v, CENTRE + R_MM, atol=2 * v)
 
 
 def test_flat_bottom_stays_watertight():
@@ -55,6 +59,14 @@ def test_flat_bottom_stays_watertight():
     assert np.ptp(m.vertices[bottom, :2], 0).min() > 40  # a wide flat cap, not a point
 
 
+def test_a_thin_floor_stays_closed():
+    """Real tray: solid in the grid, but its floor was smoothed against the nothing below the table and tore."""
+    occ = np.zeros((60, 60, 20))
+    occ[5:55, 5:55, :2] = occ[5:55, 5:8, :9] = 1  # 2 voxels thin, and one side wall
+    m = mesh.to_mesh(occ, np.zeros(3), 1.0, flat_bottom=True)
+    assert m.is_watertight and m.euler_number == 2 and 1.5 < m.vertices[(np.abs(m.vertices[:, :2] - 30) < 15).all(1), 2].max() < 2.5
+
+
 def _sphere_photo(r, t):
     """Ray-traced sphere with a smooth random 3D pattern on it (features ~5 mm, a few pixels at this distance)."""
     rng = np.random.default_rng(1)
@@ -70,51 +82,6 @@ def _sphere_photo(r, t):
     val = 128 + 100 * np.tanh(np.sin(p @ waves.T + phase).sum(1) / 2)
     img = np.where(hit, val, 30).reshape(480, 640).astype(np.uint8)
     return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR), hit.reshape(480, 640).astype(np.uint8) * 255
-
-
-def test_depth_maps_sharpen_the_hull():
-    cams = []  # few photos: the outline hull alone stays visibly faceted (median error ~0.66 mm, fused ~0.37 mm)
-    for elev, n in ((25, 6), (65, 3)):
-        for az in np.linspace(0, 2 * np.pi, n, endpoint=False):
-            e = np.radians(elev)
-            cams.append(look_at(CENTRE + 400 * np.array([np.cos(e) * np.cos(az), np.cos(e) * np.sin(az), np.sin(e)]), CENTRE))
-    images, masks = zip(*(_sphere_photo(r, t) for r, t in cams))
-    ks = [K] * len(cams)
-    occ, origin, v = mesh.carve(list(masks), cams, ks, CENTRE - 60, CENTRE + 60, 80)
-    depths = mesh.depth_maps(list(images), cams, ks, list(masks), occ, origin, v, 640, 48, 22)
-    assert depths, "a well-textured item must give depth maps"
-    hull = mesh.to_mesh(occ, origin, v, flat_bottom=False)
-    fused = mesh.to_mesh((1 - mesh.fuse(occ, origin, v, depths, cams)) / 2, origin, v, flat_bottom=False, max_faces=20_000)
-    err = lambda m: np.median(np.abs(np.linalg.norm(m.vertices - CENTRE, axis=1) - R_MM))
-    assert fused.is_watertight and len(fused.faces) <= 20_000
-    assert err(fused) < 0.75 * err(hull) and err(fused) < 0.45, (err(fused), err(hull))  # 1.5 mm voxels
-    plain = [cv2.cvtColor(np.where(m > 0, 150, 30).astype(np.uint8), cv2.COLOR_GRAY2BGR) for m in masks]
-    assert not mesh.depth_maps(plain, cams, ks, list(masks), occ, origin, v, 640, 48, 22)  # nothing to match: build falls back to refine()
-
-
-def test_fusing_smooths_noise_and_fills_gaps():
-    """A flat top at z = 25 under an outline hull that reaches 28: noisy depths give a flat surface, a spot no photo could
-    measure is bridged instead of standing up as a 3-voxel step."""
-    rng, origin = np.random.default_rng(0), np.zeros(3)
-    occ = np.zeros((60, 60, 40), bool)
-    occ[5:55, 5:55, 5:28] = True
-    cams, depths = [], {}
-    for i, c in enumerate(np.array([[30, 20, 400], [60, 30, 400], [30, 60, 400], [0, 20, 400.0]])):
-        r, t = look_at(c, np.array([30, 30, 25.0]))
-        ys, xs = np.mgrid[0:480, 0:640]
-        rays = np.stack([xs.ravel(), ys.ravel(), np.ones(xs.size)], 1) @ np.linalg.inv(K).T @ r
-        z = (25 - c[2]) / rays[:, 2]  # depth where each pixel's ray meets the top
-        hit = c + z[:, None] * rays
-        z += rng.normal(0, 0.8, z.shape)
-        z[(np.linalg.norm(hit[:, :2] - 30, axis=1) < 4) | (np.abs(hit[:, :2] - 30).max(1) > 25)] = np.nan
-        cams.append((r, t))
-        depths[i] = (z.reshape(480, 640).astype(np.float32), K, FULL)
-    f = mesh.fuse(occ, origin, 1.0, depths, cams)[12:48, 12:48]
-    top = f.shape[2] - 1 - np.argmax(f[:, :, ::-1] < 0, axis=2)
-    a, b = (np.take_along_axis(f, (top + k)[..., None], 2)[..., 0] for k in (0, 1))
-    height = top + 0.5 + a / (a - b)
-    mid = np.median(height)  # the hull pulls it up a little
-    assert 25 < mid < 26.7 and height.std() < 0.3 and height.max() - mid < 1.5, (mid, height.std(), height.max())
 
 
 def test_unwrap_covers_every_triangle_once():
@@ -175,6 +142,93 @@ def test_painting_leaves_no_black():
     assert vcol.min() == 200 and tex.min() == 200 and tex.max() == 200
 
 
+def test_a_hidden_side_has_no_hard_patches():
+    """A ball, blue on its left and red on its right, seen from above only: its lower half passes smoothly from one to the other."""
+    m = trimesh.creation.icosphere(subdivisions=5, radius=R_MM)
+    m.apply_translation(CENTRE)
+    cams = [look_at(CENTRE + 400 * np.array([np.cos(a), np.sin(a), 2.0]), CENTRE) for a in np.linspace(0, 2 * np.pi, 8, endpoint=False)]
+
+    def get_image(i):
+        r, t = cams[i]
+        u, v = np.meshgrid(np.arange(640), np.arange(480))
+        rays = np.stack([u, v, np.ones_like(u)], -1) @ np.linalg.inv(K).T @ r
+        c = -r.T @ t
+        x = (c + rays * (np.linalg.norm(CENTRE - c) / np.linalg.norm(rays, axis=-1))[..., None])[..., 0]
+        return np.where(x[..., None] < 0, np.uint8([200, 40, 40]), np.uint8([40, 40, 200])), K
+
+    vcol, *_ = mesh.bake_texture(m, cams, get_image, 0.5, 256)
+    low = m.vertices[:, 2] < CENTRE[2] - 0.6 * R_MM
+    a, b = m.edges_unique[low[m.edges_unique].all(1)].T
+    assert np.ptp(vcol[low, 0].astype(int)) > 60 and np.abs(vcol[a].astype(int) - vcol[b]).max() < 25
+
+
+def test_a_photo_does_not_paint_what_another_part_hides():
+    """A small plate in front of a big one, seen head-on: the big one's middle gets no colour from that photo."""
+    def plate(half, x):
+        g = np.linspace(-half, half, 21)
+        y, z = (a.ravel() for a in np.meshgrid(g, g))
+        i = np.arange(441).reshape(21, 21)
+        a, b, c, d = (q.ravel() for q in (i[:-1, :-1], i[:-1, 1:], i[1:, :-1], i[1:, 1:]))
+        return np.column_stack([np.full(441, x), y, z + 50]), np.concatenate([np.column_stack([a, b, c]), np.column_stack([b, d, c])])
+
+    (v0, f0), (v1, f1) = plate(60, 0.0), plate(20, 30.0)
+    verts, faces = np.vstack([v0, v1]).astype(np.float32), np.vstack([f0, f1 + len(v0)]).astype(np.int32)
+    normals = np.tile(np.float32([1, 0, 0]), (len(verts), 1))
+    n = len(verts)
+    ids, corners = np.arange(n, dtype=np.int32), np.repeat(np.arange(n, dtype=np.int32)[:, None], 3, 1)
+    cam = look_at(CENTRE + np.array([400.0, 0, 0]), CENTRE)
+    photo = np.full((480, 640, 3), 200, np.uint8)
+    _, seen = mesh.colour_points(ids, np.zeros((n, 2), np.uint16), corners, verts, normals, faces, [cam], lambda i: (photo, K), 0.5)
+    y, z = v0[:, 1], v0[:, 2] - 50
+    assert not seen[:len(v0)][(np.abs(y) < 18) & (np.abs(z) < 18)].any()  # behind the small plate
+    assert seen[:len(v0)][(np.abs(y) > 30) | (np.abs(z) > 30)].all() and seen[len(v0):].all()
+
+
+def test_the_rim_does_not_take_the_background():
+    """A grey ball on red, its photos a little smaller than the model (as camera and shape errors make them): where another
+    photo sees a spot, the red next to an outline does not get onto it."""
+    m = trimesh.creation.icosphere(subdivisions=5, radius=R_MM)
+    m.apply_translation(CENTRE)
+    cams = [look_at(CENTRE + 400 * np.array([np.cos(a) * np.cos(e), np.sin(a) * np.cos(e), np.sin(e)]), CENTRE)
+            for e in (0.2, 0.9) for a in np.linspace(0, 2 * np.pi, 10, endpoint=False) + e]
+
+    def get_image(i):
+        img = np.full((480, 640, 3), (0, 0, 255), np.uint8)
+        img[cv2.erode(_sphere_mask(*cams[i]), np.ones((5, 5), np.uint8)) > 0] = 128
+        return img, K
+
+    vcol, *_ = mesh.bake_texture(m, cams, get_image, 0.5, 256)
+    top = m.vertices[:, 2] > CENTRE[2]  # seen well by the cameras, all from above or level
+    red = vcol[top, 2].astype(int) - vcol[top, 0]
+    assert np.percentile(red, 99.5) < 12, np.percentile(red, [50, 99, 99.5, 100])
+
+
+def test_colour_comes_from_the_item_only():
+    """A plain bowl's foot took the table's colour: the model is a hair larger than the item there, and every photo shows the table beside it."""
+    m = trimesh.creation.icosphere(subdivisions=5, radius=R_MM)
+    m.apply_translation(CENTRE)
+    cams = [look_at(CENTRE + 400 * np.array([np.cos(a) * np.cos(e), np.sin(a) * np.cos(e), np.sin(e)]), CENTRE)
+            for e in (0.2, 0.9) for a in np.linspace(0, 2 * np.pi, 10, endpoint=False) + e]
+    items = [cv2.erode(_sphere_mask(*c), np.ones((13, 13), np.uint8)) for c in cams]
+    red = {}
+    for outlines in (None, items):
+        vcol, *_ = mesh.bake_texture(m, cams, lambda i: (np.where(items[i][..., None] > 0, 128, np.uint8([[[0, 0, 255]]])).astype(np.uint8), K), 0.5, 256, outlines=outlines)
+        red[outlines is None] = (vcol[:, 2].astype(int) - vcol[:, 0] > 12).mean()
+    assert red[True] > 0.02 and red[False] < 0.001, red
+
+
+BOX = np.array([-40.0, -40, -30]), np.array([40.0, 40, 30])
+
+
+def test_missing_low_photos_are_told():
+    """Real bowls in videos: 104 photos, but only 10 from low down and all from one side. The app said nothing, and their feet were wrong."""
+    around = lambda e, turns: [look_at(300 * np.array([np.cos(a) * np.cos(e), np.sin(a) * np.cos(e), np.sin(e)]), np.zeros(3)) for a in turns]  # noqa: E731
+    high, full = around(0.9, np.arange(0, 6.2, 0.2)), np.arange(0, 6.2, 0.5)
+    assert "low down" in mesh.coverage_warning(high + around(0.4, full[:3]), *BOX)[1]
+    assert mesh.coverage_warning(high + around(0.4, full), *BOX)[1] is None
+    assert mesh.coverage_warning(high, BOX[0] * [1, 1, 0.1], BOX[1] * [1, 1, 0.1])[1] is None  # a wallet
+
+
 def test_coverage_warning_finds_the_gap():
     cams = []
     for az in range(0, 360, 10):
@@ -183,25 +237,10 @@ def test_coverage_warning_finds_the_gap():
         a = np.radians(az)
         c = np.array([500 * np.sin(a), -500 * np.cos(a), 200])
         cams.append(look_at(c, np.zeros(3)))
-    degrees, w = mesh.coverage_warning(cams, np.zeros(3))
+    degrees, w = mesh.coverage_warning(cams, *BOX)
     assert degrees < mesh.HALF and "back-left" in w and w.startswith("Few")
-    degrees, w = mesh.coverage_warning(cams[:15], np.zeros(3))
+    degrees, w = mesh.coverage_warning(cams[:15], *BOX)
     assert degrees >= mesh.HALF and "only a guess" in w
-
-
-def test_free_space_opens_a_bowl_but_one_bad_point_cannot_tunnel():
-    occ = np.ones((40, 40, 40), bool)  # the outline hull of a bowl: a solid block, 1 mm voxels from (0, 0, 0)
-    rng = np.random.default_rng(0)
-    floor = np.column_stack([rng.uniform(12, 28, 300), rng.uniform(12, 28, 300), np.full(300, 15.0)])  # inside floor at z=15
-    bad = np.array([[20.0, 5.0, 5.0]])  # a wrong point deep in the solid side
-    pts = np.vstack([floor, bad])
-    cams = [look_at(np.array([20 + 30 * np.cos(a), 20 + 30 * np.sin(a), 120.0]), np.array([20, 20, 15.0])) for a in np.linspace(0, 6.28, 6, endpoint=False)]
-    obs_pt = np.repeat(np.arange(len(pts)), len(cams))
-    obs_img = np.tile(np.arange(len(cams)), len(pts))
-    out = mesh.free_space(occ, np.zeros(3), 1.0, pts, obs_pt, obs_img, cams)
-    assert out[18:22, 18:22, 26:40].mean() < 0.05  # air above the floor is cleared (lines stop 2 cells short)
-    assert out[18:22, 18:22, :13].all()  # the floor and what's under it stay
-    assert out[20, 3:8, 3:8].all()  # the lone bad point punched no tunnel at its own end
 
 
 def test_background_that_leaks_into_one_cut_out_is_removed_by_the_others(monkeypatch):
@@ -244,31 +283,6 @@ def test_the_model_ends_at_the_lowest_surface_the_photos_measured():
     assert abs(np.ptp(m.vertices[:, 2]) - 40) < 1.5
 
 
-def test_snap_moves_a_swollen_surface_onto_the_depths():
-    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
-    cams, depths = [], {}
-    ys, xs = np.mgrid[:240, :320]
-    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
-    for i, az in enumerate(np.linspace(0, 2 * np.pi, 16, endpoint=False)):
-        r, t = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
-        cams.append((r, t))
-        b, a = ray @ t, (ray**2).sum(-1)  # exact depth of a sphere of radius 1
-        with np.errstate(invalid="ignore"):
-            depths[i] = (((b - np.sqrt(b * b - a * (t @ t - 1))) / a).astype(np.float32), k, FULL[:240, :320])
-    turn = cv2.Rodrigues(np.array([0.1, 0.2, 0.0]))[0]
-    m = trimesh.creation.icosphere(subdivisions=4, radius=1 + 1.5 * v)
-    before = m.faces.copy()
-    m._cache["vertex_normals"] = -np.asarray(m.vertex_normals)  # what trimesh can still hold after to_mesh turned the faces round
-    mesh.snap(m, depths, cams, v, turn)
-    off = np.linalg.norm(m.vertices, axis=1) - 1
-    assert np.percentile(np.abs(off), 90) < 0.2 * v and off.max() < 1.6 * v, off  # only the underside, that no photo saw, stays as it was
-    assert (m.faces == before).all() and m.is_watertight
-    m = trimesh.creation.box((1, 1, 1))
-    was = m.vertices.copy()
-    mesh.snap(m, {0: (np.full((240, 320), np.nan, np.float32), k, FULL[:240, :320])}, cams, v, np.eye(3))
-    assert (m.vertices == was).all()  # nothing measured: nothing moves
-
-
 def test_a_shrunk_photo_keeps_its_points_in_place():
     k = np.array([[1000.0, 0, 640], [0, 1000, 480], [0, 0, 1]])
     img = np.zeros((960, 1280), np.float32)
@@ -277,38 +291,6 @@ def test_a_shrunk_photo_keeps_its_points_in_place():
     ys, xs = np.nonzero(small)
     ray = np.linalg.inv(k) @ [803.5, 403.5, 1]
     assert mesh.scaled_k(k, 0.25) @ ray == pytest.approx([xs.mean(), ys.mean(), 1])
-
-
-def test_snap_moves_the_edges_onto_the_outlines():
-    """A see-through bottle's neck came out too thin: no depth there, but every photo shows how wide it is."""
-    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
-    ys, xs = np.mgrid[:240, :320]
-    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
-    outlines = []
-    for az in np.linspace(0, 2 * np.pi, 16, endpoint=False):
-        r, t = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
-        ball = ((ray @ t) ** 2 > (ray**2).sum(-1) * (t @ t - 1)).astype(np.uint8) * 255
-        outlines.append((cv2.dilate(ball, np.ones((3, 3), np.uint8)), (r, t), k))  # generous by a pixel, as the cut-outs are
-    outlines[5][0][:] = 255  # a wrong one
-    turn = cv2.Rodrigues(np.array([0.1, 0.2, 0.0]))[0]
-    m = trimesh.creation.icosphere(subdivisions=4, radius=1 - 3 * v)
-    mesh.snap(m, {}, [], v, turn, None, outlines)
-    off = np.abs(np.linalg.norm(m.vertices, axis=1) - 1)
-    assert np.percentile(off, 80) < 0.75 * v and m.is_watertight, np.percentile(off, [50, 80, 100]) / v  # 3 voxels before
-
-
-def test_a_flat_lid_seen_from_the_side_stays_flat():
-    """Real jar: from low photos all of its lid faces them like an edge does. It was lifted to the outline, except for a dent in the middle."""
-    k, v = np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), 0.02
-    m = trimesh.creation.cylinder(1, 1, sections=64).subdivide_to_size(0.1)
-    skin, outlines = trimesh.sample.sample_surface(m, 40000, seed=0)[0], []
-    for az in np.linspace(0, 2 * np.pi, 16, endpoint=False):
-        cam = look_at(np.array([4 * np.sin(az), -4 * np.cos(az), 1.0]), np.zeros(3))
-        ball = mesh._drawn(skin, 0.01, [cam], [k], {0: (320, 240)})[0]
-        outlines.append((cv2.dilate(ball, np.ones((3, 3), np.uint8)), cam, k))
-    lid = (m.vertices[:, 2] > 0.49) & (np.linalg.norm(m.vertices[:, :2], axis=1) < 0.7)
-    mesh.snap(m, {}, [], v, np.eye(3), None, outlines)
-    assert np.abs(m.vertices[lid, 2] - 0.5).max() < 1.5 * v  # 4 before; the outlines are a pixel generous
 
 
 def test_a_glass_dome_the_depths_look_through_becomes_a_part_of_its_own():
@@ -323,32 +305,3 @@ def test_a_glass_dome_the_depths_look_through_becomes_a_part_of_its_own():
     (verts, faces), bare = mesh.glass(inside, masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0)
     assert len(faces) and abs(np.median(np.linalg.norm(verts, axis=1)) - 40) < 3
     assert mesh.glass(trimesh.creation.icosphere(3, 39), masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0)[0] is None and bare > 0.5  # nothing is missing there
-
-    # on a small PC the depths showed the glass in some photos and what is behind it in others: rags of a dome
-    (ys, xs), depths = np.mgrid[:240, :320], {}
-    ray = np.stack([(xs - 160) / 300, (ys - 120) / 300, np.ones(xs.shape)], -1)
-    for i, (_, t) in enumerate(cams):
-        b, a = ray @ t, (ray**2).sum(-1)
-        with np.errstate(invalid="ignore"):
-            near, inner = ((b - np.sqrt(b * b - a * (t @ t - rad * rad))) / a for rad in (40, 15))
-        behind = np.where(np.isfinite(inner), inner, np.where(np.isfinite(near), 360, np.nan))
-        depths[i] = (near if i % 5 < 3 else behind).astype(np.float32), k, FULL[:240, :320]
-    occ, origin, v = mesh.carve(masks, cams, [k] * 20, lo, hi, 96)
-    found = []
-    for through in (0.3, 1.0):
-        rags = mesh.to_mesh(0.5 - 0.5 * mesh.fuse(occ, origin, v, depths, cams, through), origin, v, False)
-        found.append(mesh.glass(rags, masks, cams, [k] * 20, lo, hi, np.eye(3), -48.0))
-    assert found[0][0] is None and found[0][1] > 0.1 and found[1][0] is not None, [f[1] for f in found]  # main.py: then once more, with 1.0
-
-
-def test_a_cable_lost_in_the_smoothing_is_put_back_but_a_hollow_is_not():
-    hull = np.zeros((128, 128, 40), bool)
-    hull[20:60, 20:60, :30] = True  # a box, hollow inside: the outlines can't see that
-    hull[60:120, 38:41, 3:6] = True  # its cable
-    solid = np.zeros(hull.shape, np.float32)
-    solid[20:60, 20:60, :30] = 1
-    solid[26:54, 26:54, 6:] = 0
-    before = solid.copy()
-    mesh.add_strands(solid, hull)
-    assert solid[60:120, 38:41, 3:6].all()
-    assert (solid[:60] == before[:60]).all()

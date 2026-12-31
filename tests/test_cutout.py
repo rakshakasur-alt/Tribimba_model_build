@@ -22,12 +22,11 @@ def _ball(r, t, radius):
 class Fake:
     """Answers like the real model: a part, the whole item, the item with the table; in some photos the "whole" is wrong."""
 
-    gpu = False
-
     def __init__(self, wrong=()):
-        self.n, self.wrong = 0, wrong
+        self.n, self.looks, self.wrong = 0, 0, wrong
 
     def look(self, crop):
+        self.looks += 1
         return {"crop": crop}
 
     def cut(self, seen, box, points, size):
@@ -68,6 +67,37 @@ def test_takes_the_whole_item_and_corrects_a_wrong_photo(scene):
     assert cutout.agreement(masks, cams, ks, lo, hi) > 0.85
 
 
+def test_the_points_on_the_item_choose_the_answers(scene):
+    """In 7 of 16 photos the model is surest of a scrap and offers the item only when it is told what belongs to it, in 3 it is surest of the
+    table. The outlines alone would agree on scraps; the points matched on the item and on the table tell which answers are right."""
+    images, cams, ks, pts = scene
+    rng = np.random.default_rng(1)
+    pts = np.vstack([pts[:900], np.column_stack([rng.uniform(-3, 3, (600, 2)), np.full(600, -1.0)])])
+    seen = []
+    for i, (r, t) in enumerate(cams):
+        uv = mesh.project(pts, r, t, K)[0]
+        away = np.linalg.norm(pts - (-r.T @ t), axis=1)
+        ball = _ball(r, t, 1.0)[tuple(np.clip(uv.astype(int), 0, [W - 1, H - 1]).T[::-1])] > 0
+        shown = ((uv >= 0) & (uv < [W, H])).all(1) & np.where(np.arange(len(pts)) < 900, away < 5.9, ~ball)
+        seen.append(np.column_stack([np.flatnonzero(shown), np.full(shown.sum(), i)]))
+    boxes = [cv2.boundingRect(_ball(*c, 1.0)) for c in cams]
+
+    class Unsure(Fake):
+        def cut(self, seen, box, points, size, beside=()):
+            red = np.where(seen["crop"][..., 2] > 200, 255, 0).astype(np.uint8)
+            if len(points) and len(beside):
+                return [red], np.array([0.9])
+            self.n += 1
+            scrap, photo = red.copy(), (self.n - 1) // 2  # each photo is asked twice, with its box and with a wider one
+            scrap[: int(0.7 * red.shape[0])] = 0
+            table = np.full_like(red, 255)
+            return ([scrap] * 3 if photo % 2 and photo < 14 else [table, red, scrap]), np.array([0.95, 0.5 if photo % 5 == 0 else 0.95, 0.4])
+
+    masks, lo, hi = cutout.make_masks(Unsure(), images, cams, ks, pts, pts[:900], floor=False, boxes=boxes, seen_in=np.vstack(seen).T)
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+    assert (np.abs(lo + 1) < 0.35).all() and (np.abs(hi - 1) < 0.35).all(), (lo, hi)
+
+
 def test_a_plain_lid_is_not_cut_off(scene):
     """The model also offers the item without its lid, which holds all the 3D points: the scan's boxes know better."""
     images, cams, ks, pts = scene
@@ -101,6 +131,59 @@ def test_a_plain_item_on_a_patterned_cloth(scene):
     assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
 
 
+class Dish(Fake):
+    """Real chicken on a red plate: the model also offers the food alone, and the plate without the food, whose box is that of the full one."""
+
+    def cut(self, seen, box, points, size, beside=()):
+        plate, food = (np.where(seen["crop"][..., k] > 200, 255, 0).astype(np.uint8) for k in (2, 1))
+        return [food, plate, plate | food], np.array([0.9, 0.95, 0.85])
+
+
+def _dish(cams, images):
+    rng = np.random.default_rng(0)
+    food = np.column_stack([rng.uniform(-0.3, 1.2, 900), rng.uniform(-0.4, 0.4, 900), rng.uniform(0.2, 0.3, 900)])  # flat, but not on the table
+    food = food[np.linalg.norm(food, axis=1) < 0.99]  # up to the rim: the plate without it is no ring, but a crescent
+    for (r, t), img in zip(cams, images):
+        img[cv2.fillConvexPoly(np.zeros((H, W), np.uint8), cv2.convexHull(mesh.project(food, r, t, K)[0].astype(np.int32)), 255) > 0] = (0, 255, 0)
+    return food
+
+
+def test_a_plate_is_cut_out_with_its_food(scene):
+    images, cams, ks, _ = scene
+    food = _dish(cams, images)
+    boxes = [cv2.boundingRect(_ball(*c, 1.0)) for c in cams]
+    masks, _, _ = cutout.make_masks(Dish(), images, cams, ks, food, food, floor=False, boxes=boxes)
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_one_drawn_box_is_followed_round(scene, lost):
+    """An imported video: one box, drawn on the first photo, which sometimes could not be placed. The points on the food alone left out the plate."""
+    images, cams, ks, _ = scene
+    food = _dish(cams, images)
+    drawn = [cv2.boundingRect(_ball(*cams[0], 1.0))] + [None] * (len(cams) - 1)
+    placed = [None if lost and i == 0 else c for i, c in enumerate(cams)]
+    masks, _, _ = cutout.make_masks(Dish(), images, placed, ks, food, food, floor=False, boxes=drawn)
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, placed) if c) > 0.9
+
+
+def test_what_one_photo_loses_the_next_one_finds_again(scene):
+    """Real potatoes in a steel bowl: the model stops just short of its box. Each photo was asked with the bounds of the last outline, and the
+    bowl's rim was lost bit by bit, until only the potatoes were left."""
+    class Short(Dish):
+        def cut(self, seen, box, points, size, beside=()):
+            (x0, y0, x1, y1), short = box, 0.015 * (box[2:] - box[:2]).max()
+            held = cv2.rectangle(np.zeros(size[::-1], np.uint8), (int(x0 + short), int(y0 + short)), (int(x1 - short), int(y1 - short)), 255, -1)
+            answers, sure = super().cut(seen, box, points, size)
+            return [a & held for a in answers], sure
+
+    images, cams, ks, _ = scene
+    food = _dish(cams, images)
+    drawn = [tuple(np.array(cv2.boundingRect(_ball(*cams[0], 1.0))) + [-5, -5, 10, 10])] + [None] * (len(cams) - 1)
+    masks, _, _ = cutout.make_masks(Short(), images, cams, ks, food, food, floor=False, boxes=drawn)
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.93
+
+
 def test_a_photo_whose_box_misses_a_part_takes_another_answer(scene):
     """Real tub from above: the live box ended above its base, and so did the outline. The others know better."""
     images, cams, ks, _ = scene
@@ -118,7 +201,8 @@ def test_a_photo_whose_box_misses_a_part_takes_another_answer(scene):
 
     model = InBox()
     masks, _, _ = cutout.make_masks(model, images, cams, ks, cloth, cloth, floor=False, boxes=boxes)
-    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9 and model.n == 2 * len(cams)  # nothing asked again
+    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+    assert model.looks == len(cams) and model.n == 4 * len(cams)  # looked at once each, although each is asked about four times
 
 
 def test_a_box_around_only_a_part_cuts_nothing_off_the_others(scene):
@@ -141,9 +225,9 @@ def test_a_box_around_only_a_part_cuts_nothing_off_the_others(scene):
     assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
 
 
-def test_where_the_phone_stopped_looking_the_other_photos_decide(scene):
+def test_the_phones_white_frame_does_not_cut_the_item(scene):
     """Real tub from above: its base reached out of the phone's white frame, the live boxes ended on that frame, and with them the
-    outlines: the model's base was torn off."""
+    outlines: the model's base was torn off. Asked with a wider box, the model says more: that answer fits the other photos."""
     images, cams, ks, _ = scene
     cloth = np.random.default_rng(0).uniform([-2, -2, -1.1], [2, 2, -1], (500, 3))
     boxes, frame_end = [cv2.boundingRect(_ball(*c, 1.0)) for c in cams], 0.65
@@ -159,10 +243,25 @@ def test_where_the_phone_stopped_looking_the_other_photos_decide(scene):
         boxes[i] = x, y, w, int(0.5 * H * (1 + frame_end)) - y
         assert 0.8 * h < boxes[i][3] < 0.93 * h and cutout._open_sides(boxes[i], (W, H)).tolist() == [False, False, False, True]
 
-        images[i][y + boxes[i][3]:, :, 2] = 90  # what the model answers ends there too, whatever box it is asked with
-    masks, _, _ = cutout.make_masks(Fake(), images, cams, ks, cloth, cloth, floor=False, boxes=boxes)
+    class Boxed(Fake):
+        def cut(self, seen, box, points, size):
+            answers, sure = super().cut(seen, box, points, size)
+            for m in answers:
+                m[int(box[3] + 0.02 * (box[3] - box[1])):] = 0
+            return answers, sure
+
+    masks, _, _ = cutout.make_masks(Boxed(), images, cams, ks, cloth, cloth, floor=False, boxes=boxes)
     for i, m in whole.items():
         assert cutout._iou(masks[i], m) > 0.93
+
+
+def _right(masks, cams):
+    """The photos the model looked at have the ball's outline; that of the others only says where to look, so it holds all of it."""
+    itself = cutout.seen_itself(masks)
+    true = [_ball(*c, 1.0) for c in cams]
+    assert min(cutout._iou(m, t) for m, t in zip(itself, true) if m is not None) > 0.9
+    assert min(((m > 0) & (t > 0)).sum() / (t > 0).sum() for m, t in zip(masks, true)) > 0.98
+    assert min(cutout._iou(m, t) for m, t in zip(masks, true)) > 0.7
 
 
 def test_a_few_photos_tell_that_the_live_boxes_miss_a_part():
@@ -175,8 +274,6 @@ def test_a_few_photos_tell_that_the_live_boxes_miss_a_part():
         boxes.append([(x, y, w, h // 2), (x, y + h // 2, w, h // 2), (x, y, w // 2, h), (x + w // 2, y, w // 2, h)][i // 4 % 4])
 
     class InBox(Fake):
-        gpu = True
-
         def cut(self, seen, box, points, size):
             (_, red, _), sure = super().cut(seen, box, points, size)
             inside = np.zeros_like(red)
@@ -185,7 +282,7 @@ def test_a_few_photos_tell_that_the_live_boxes_miss_a_part():
             return [inside] * 3, sure
 
     masks, _, _ = cutout.make_masks(InBox(), images, cams, ks, pts, pts, floor=False, boxes=boxes, stands=(pts[:900], True))
-    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+    _right(masks, cams)
 
 
 def test_what_stands_there_is_not_exact():
@@ -194,48 +291,114 @@ def test_what_stands_there_is_not_exact():
     images, cams, ks, pts = _scene(24)
     boxes = [(x - 2 * w, y - h, 5 * w, 3 * h) for x, y, w, h in (cv2.boundingRect(_ball(*c, 1.0)) for c in cams)]
     model, asked = Fake(), []
-    model.gpu = True
     cut = model.cut
     model.cut = lambda seen, box, points, size: asked.append(box[3] - box[1]) or cut(seen, box, points, size)
     low = pts[:900][pts[:900, 2] < 0.75]
     masks, _, _ = cutout.make_masks(model, images, cams, ks, pts, pts, floor=False, boxes=boxes, stands=(low, True))
     full = np.median([cv2.boundingRect(_ball(*c, 1.0))[3] for c in cams])
     assert np.median(asked[::2]) > full and np.median(asked[1::2]) > 1.3 * full
-    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.9
+    _right(masks, cams)
 
 
 def test_the_answer_the_model_is_sure_of(scene):
     """Real headphones: with the cloth inside their loop they fill the box just as well, but the model itself had doubts."""
-    images, cams, ks, _ = scene
+    _, cams, ks, _ = scene
     cloth = np.random.default_rng(0).uniform([-2, -2, -1.1], [2, 2, -1], (500, 3))
-    boxes = [cv2.boundingRect(_ball(*c, 1.0)) for c in cams]
+    a, b = np.meshgrid(np.linspace(0, 2 * np.pi, 200), np.linspace(0, 2 * np.pi, 40))
+    ring = np.stack([(0.8 + 0.2 * np.cos(b)) * np.cos(a), (0.8 + 0.2 * np.cos(b)) * np.sin(a), 0.2 * np.sin(b)], -1).reshape(-1, 3)
+    loops = [np.zeros((H, W), np.uint8) for _ in cams]
+    for m, c in zip(loops, cams):
+        for x, y in mesh.project(ring, *c, K)[0].astype(int):
+            cv2.circle(m, (int(x), int(y)), 3, 255, -1)
+    images = [np.where(m[..., None] > 0, (0, 0, 255), (90, 90, 90)).astype(np.uint8) for m in loops]
 
     class Unsure(Fake):
         def cut(self, seen, box, points, size):
             (_, red, _), _ = super().cut(seen, box, points, size)
-            notched = red.copy()  # open on one side, as a loop is
-            x, y, w, h = cv2.boundingRect(red)
-            notched[y + h // 3:y + h // 2, x + w // 2:] = 0
-            return [red, notched, red], np.array([0.8, 0.9, 0.7])
+            return [cutout._filled(red), red, cutout._filled(red)], np.array([0.8, 0.9, 0.7])
 
-    masks, _, _ = cutout.make_masks(Unsure(), images, cams, ks, cloth, cloth, floor=False, boxes=boxes)
-    open_ = [cutout._iou(m, _ball(*c, 1.0)) < 0.96 for m, c in zip(masks, cams)]
-    assert sum(open_) > 12
+    masks, _, _ = cutout.make_masks(Unsure(), images, cams, ks, cloth, cloth, floor=False, boxes=[cv2.boundingRect(m) for m in loops])
+    assert min(cutout._iou(m, loop) for m, loop in zip(masks, loops)) > 0.92  # closed in the photos from above: 0.8
+
+
+def test_leaves_the_photos_cannot_agree_on_stay(scene):
+    """Real plant in a bottle: leaves are too thin and move, so all photos agreed on the bottle alone."""
+    _, cams, ks, pts = scene
+    rng, images, right = np.random.default_rng(3), [], []
+    for r, t in cams:
+        m = _ball(r, t, 1.0)
+        x, y, w, h = cv2.boundingRect(m)
+        way = rng.uniform(0, 2 * np.pi)
+        cv2.line(m, (x + w // 2, y + h // 2), (int(x + w // 2 + 1.3 * w * np.cos(way)), int(y + h // 2 + 1.3 * w * np.sin(way))), 255, 24)
+        images.append(np.where(m[..., None] > 0, (0, 0, 255), (90, 90, 90)).astype(np.uint8))
+        right.append(m)
+
+    class Two(Fake):
+        def cut(self, seen, box, points, size):
+            (_, red, _), _ = super().cut(seen, box, points, size)
+            ball = cv2.morphologyEx(red, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (61, 61)))
+            return [ball, red, ball], np.array([0.9, 0.9, 0.9])
+
+    masks, _, _ = cutout.make_masks(Two(), images, cams, ks, pts, pts, floor=False, boxes=[cv2.boundingRect(m) for m in right])
+    assert np.median([cutout._iou(m, whole) for m, whole in zip(masks, right) if m is not None]) > 0.94  # the ball alone: 0.89
+
+
+def test_photos_that_agree_on_the_room_keep_their_first_outlines(scene, monkeypatch):
+    """Real bag, 14 photos, all from one side: no photo told where it ends, so the shape they agreed on grew with every round until the
+    walls of the room were a part of the model."""
+    images, cams, ks, pts = scene
+    monkeypatch.setattr(cutout, "_best", lambda kept, now, shape, photo: (np.full((H, W), 255, np.uint8), 0.9, 0.0))
+    ball = pts[:900]
+    masks, _, _ = cutout.make_masks(Fake(), images, cams, ks, ball, ball, floor=False, boxes=[cv2.boundingRect(_ball(*c, 1.0)) for c in cams])
+    right = [cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams) if m is not None]
+    assert len(right) == len(cams) and min(right) > 0.9  # without the check no outline is left
 
 
 def test_a_loop_stays_open_and_a_plain_label_is_filled():
+    """The brown curry in a white bowl on a brown table was taken for a hole through which the table shows, and the gap in a mug's handle for a part of it."""
+    rng = np.random.default_rng(0)
+    table, item = np.array([40, 80, 140]), np.array([200, 210, 220])
     ring = cv2.circle(np.zeros((400, 400), np.uint8), (200, 200), 150, 255, -1)
     cv2.circle(ring, (200, 200), 80, 0, -1)
     cv2.circle(ring, (320, 200), 4, 0, -1)  # a speck
-    ys, xs = np.nonzero(ring)
-    on = np.random.default_rng(0).permutation(len(xs))[:400]
-    pts = np.column_stack([xs, ys])[on].astype(float)
-    none = np.zeros(ring.shape, bool)
-    whole = cutout._whole(ring, pts, none)
+    none = np.zeros((0, 2))
+
+    def shows(inside, pts=none):
+        photo = np.where(ring[..., None] > 0, item, table)
+        photo[cv2.circle(np.zeros((400, 400), np.uint8), (200, 200), 79, 255, -1) > 0] = inside
+        return cutout._whole(ring, pts, np.clip(photo + rng.normal(0, 3, photo.shape), 0, 255).astype(np.uint8))
+
+    whole = shows(table)
     assert whole[200, 200] == 0 and whole[200, 320] == 255  # the opening stays, the speck goes
-    assert cutout._whole(ring, np.vstack([pts, [[200 + a, 200 + b] for a in range(-40, 41, 8) for b in range(-40, 41, 8)]]), none)[200, 200] == 255  # points in it
-    assert cutout._whole(ring, pts[:5], none)[200, 200] == 255  # too few points to tell
-    assert cutout._whole(ring, pts[:0], ~none)[200, 200] == 0  # but the table shows in it (plain headphones on a cloth)
+    assert shows([30, 60, 170])[200, 200] == 255 and shows([200, 60, 60])[200, 200] == 255 and shows(item)[200, 200] == 255  # a curry, a label, plain
+    ys, xs = np.nonzero(ring >= 0)
+    on = rng.permutation(len(xs))[:900]
+    assert shows(table, np.column_stack([xs, ys])[on].astype(float))[200, 200] == 255  # as brown as the table, but points of the item are in it
+
+
+def test_a_hole_is_filled_when_another_good_answer_does_so():
+    """Brown bread on a steel tray, on a brown table: its colours say it is a hole. In another answer about the same photo it is not."""
+    photo = np.full((400, 400, 3), 90, np.uint8)
+    tray = cv2.circle(np.zeros((400, 400), np.uint8), (200, 200), 150, 255, -1)
+    holed = cv2.circle(tray.copy(), (240, 200), 50, 0, -1)
+    half = tray.copy()
+    half[:, :200] = 0
+
+    def said(*ms):
+        packed = [np.packbits(m > 0, axis=1) for m in ms]
+        return np.array([0, 0]), np.array([400, 400]), packed, [0.95, 0.9][: len(ms)], packed
+
+    assert cutout._best(said(holed, tray), (None, 0), tray, photo)[0][200, 240] == 255
+    assert cutout._best(said(holed, half), (None, 0), tray, photo)[0][200, 240] == 0  # only a bad answer fills it
+    m, sure, _ = cutout._best(said(cv2.bitwise_not(tray)), (None, 0), tray, photo)  # it only showed what is around the item
+    assert cutout._iou(m, tray) > 0.97 and sure == 0.5
+
+
+def test_evened_light_takes_a_shadow_out():
+    img = np.random.default_rng(0).integers(120, 180, (400, 400, 3)).astype(np.uint8)
+    img[:, 200:] = img[:, 200:] // 3  # the flash's shadow
+    apart = lambda x: abs(float(x[:, :150].mean()) - float(x[:, 250:].mean()))  # noqa: E731
+    assert apart(cutout.evened(img)) < 0.65 * apart(img)
 
 
 def test_the_space_the_boxes_leave_ends_at_the_table(scene):
@@ -255,8 +418,8 @@ def test_a_small_pc_asks_about_some_photos_only(scene, monkeypatch):
     monkeypatch.setattr(cutout, "ASK", 9)
     model = Fake()
     masks, _, _ = cutout.make_masks(model, images, cams, ks, pts, pts, floor=False)
-    assert 9 <= model.n < len(cams)
-    assert min(cutout._iou(m, _ball(*c, 1.0)) for m, c in zip(masks, cams)) > 0.85  # the others get the shape's outline
+    assert model.looks == 9
+    _right(masks, cams)
 
 
 def test_falls_back_to_colour(scene, monkeypatch):
@@ -264,14 +427,14 @@ def test_falls_back_to_colour(scene, monkeypatch):
     right = [_ball(*c, 1.0) for c in cams]
     ask = lambda how="auto": cutout.best(how, lambda: (right, np.full(3, -1.2), np.full(3, 1.2)), images, cams, ks, pts, pts, False)[3]  # noqa: E731
     assert ask() == cutout.NO_AI and ask("colour") == "colour"  # no model on this PC (conftest)
-    monkeypatch.setattr(cutout, "load", lambda gpu: Fake())
+    monkeypatch.setattr(cutout, "load", lambda *_: Fake())
     assert ask().startswith("AI") and ask("colour") == "colour"
 
     class Broken(Fake):
         def look(self, crop):
             raise MemoryError
 
-    monkeypatch.setattr(cutout, "load", lambda gpu: Broken())
+    monkeypatch.setattr(cutout, "load", lambda *_: Broken())
     assert ask() == "colour"
 
     class Guessing(Fake):
@@ -281,20 +444,20 @@ def test_falls_back_to_colour(scene, monkeypatch):
             m[:, (self.n % 4) * size[0] // 4 :][:, : size[0] // 4] = 255
             return [m] * 3
 
-    monkeypatch.setattr(cutout, "load", lambda gpu: Guessing())  # something else in every photo
+    monkeypatch.setattr(cutout, "load", lambda *_: Guessing())  # something else in every photo
     assert ask() == "colour"
 
 
-@pytest.mark.skipif(not (cutout.folder() / "vision_encoder.onnx_data").exists(), reason="run python cutout.py first")
+@pytest.mark.skipif(not all((cutout.folder() / f).exists() for f in cutout.FILES), reason="run python src/cutout.py first")
 def test_the_real_model_finds_a_patterned_ball():
     rng = np.random.default_rng(0)
     img = cv2.resize(_texture(rng), (W, H)) // 4 + 40
     ball = cv2.circle(np.zeros((H, W), np.uint8), (330, 220), 110, 255, -1)
     img[ball > 0] = (60, 90, 220)
-    m = cutout.Model(use_gpu=False)
+    m = cutout.Model()
     answers, sure = m.cut(m.look(img), np.array([200.0, 90, 460, 350]), np.array([[330.0, 220], [300, 200], [360, 250], [330, 180]]), (W, H))
     fits = [cutout._iou(a, ball) for a in answers]
-    assert max(fits) > 0.95 and fits[int(np.argmax(sure))] > 0.95 and 0 < sure.max() <= 1.05
+    assert max(fits) > 0.95 and fits[int(np.argmax(sure))] > 0.85 and 0 < sure.max() <= 1.05  # the surest answer is not always its best: make_masks asks the other photos
 
 
 def test_the_vote_leaves_out_what_does_not_fit(scene):

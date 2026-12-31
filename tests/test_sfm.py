@@ -1,5 +1,6 @@
 """Synthetic structure-from-motion check: known cameras + points -> recovered poses (up to scale)."""
 
+import cv2
 import numpy as np
 
 import sfm
@@ -284,3 +285,13 @@ def test_matches_against_the_compass_are_dropped():
 def test_compass_starts():
     assert sfm.compass_starts([{"step": 1}, {"step": 2}, {"step": 1}, {"step": 3}]) == [0, 0, 1, 1]  # old scans: step went down
     assert sfm.compass_starts([{"step": 2}, {"step": 1, "zero": 1.0}, {"step": 2, "zero": 1.0}, {"step": 2, "zero": 2.0}]) == [0, 1, 1, 2]
+
+
+def test_a_dark_photo_keeps_enough_points():
+    """A real plate in somebody's shadow: 36 to 100 points were found, and half of the photos could not be placed."""
+    rng = np.random.default_rng(0)
+    bright = cv2.GaussianBlur(rng.integers(0, 256, (720, 960), np.uint8), (0, 0), 3)
+    bright = cv2.normalize(bright, None, 20, 235, cv2.NORM_MINMAX)
+    dark = np.clip(60 + (bright.astype(float) - 128) * 0.22 + rng.normal(0, 0.5, bright.shape), 0, 255).astype(np.uint8)
+    many, few = (len(f[0]) for f in sfm.extract_features([bright, dark]))
+    assert many > 2000 and few >= 500

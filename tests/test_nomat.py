@@ -1,5 +1,7 @@
 """No mat: the table is found as the floor, and one ruler measurement gives the real size (instantly, no rebuild)."""
 
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -23,6 +25,37 @@ def test_floor_is_found_under_a_tilted_scene():
     out = pts @ r.T + t
     assert np.abs(out[:3000, 2]).max() < 0.02 and out[3000:, 2].min() > 0.03 and tol > 0
     assert sfm.floor_frame(item) is None  # plain table: no floor points, no floor
+
+
+def test_up_is_up_with_no_photos_from_one_side():
+    """Real dishes filmed from above, three quarters of the way round: the mean of the photos' own 'up' leaned 15 to 30 degrees, and so did the base."""
+    rng = np.random.default_rng(0)
+    rs = []
+    for a in np.radians(np.arange(0, 270, 9)):
+        r, _ = look_at(np.array([0.5 * np.cos(a), 0.5 * np.sin(a), 0.87]))  # 60 degrees up
+        rs.append(cv2.Rodrigues(np.array([0, 0, np.radians(rng.normal(0, 4))]))[0] @ r)  # nobody holds a phone quite level
+    r, _ = sfm.up_frame(SimpleNamespace(R=rs, registered=lambda: list(range(len(rs)))))
+    assert np.degrees(np.arccos(r[2, 2])) < 4 and np.allclose(r @ r.T, np.eye(3)) and np.linalg.det(r) > 0
+
+
+def test_a_layer_of_the_food_is_not_the_table():
+    """Real chicken curry on a red plate, on a plain floor: the best level patch went through the middle of the heap, and the plate was cut off."""
+    rng = np.random.default_rng(0)
+    a, h = rng.uniform(0, 2 * np.pi, 6000), rng.normal(0.15, 0.05, 6000)
+    r = np.sqrt(rng.random(6000)) * (1 - 2 * h)
+    heap = np.column_stack([r * np.cos(a), r * np.sin(a), h])
+    assert sfm.floor_frame(heap) is None
+
+
+def test_a_flat_salad_on_a_plain_table_is_not_the_table():
+    """Real salad on a steel plate: 9700 points on the food, 900 on the wood below. The table was put right through the salad, and what lay lower was cut off."""
+    rng = np.random.default_rng(0)
+    a, r = rng.uniform(0, 2 * np.pi, 7000), 2.4 * np.sqrt(rng.random(7000))
+    salad = np.column_stack([r * np.cos(a), r * np.sin(a), np.where(rng.random(7000) < 0.6, rng.normal(0, 0.11, 7000), rng.normal(0, 0.25, 7000))])
+    a, r = rng.uniform(0, 2 * np.pi, 900), rng.uniform(2.6, 6, 900)
+    wood = np.column_stack([r * np.cos(a), r * np.sin(a), rng.normal(-0.36, 0.1, 900)])
+    found = sfm.floor_frame(np.vstack([salad, wood]))
+    assert found is None or found[1][2] > 0.25  # none, or the wood
 
 
 def test_a_sagging_surface_is_the_floor_but_a_lid_is_not():

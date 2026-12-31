@@ -1,0 +1,4 @@
+* text=auto
+*.onnx binary
+*.jpg binary
+*.png binary

@@ -1,0 +1,37 @@
+name: A model came out wrong
+description: The build finished, but the model has holes, lumps, missing parts or a wrong size
+labels: [model quality]
+body:
+  - type: input
+    id: item
+    attributes:
+      label: What is the item?
+      placeholder: A blue bowl with seeds, 16 cm wide
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where did the photos come from?
+      options: ["Phone link", "Imported photos", "Imported video", "Webcam"]
+    validations:
+      required: true
+  - type: textarea
+    id: wrong
+    attributes:
+      label: What is wrong with the model?
+      description: A screenshot of the 3D view helps.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: out/report.json from the scan folder
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: photos
+    attributes:
+      label: Photos (optional)
+      description: They help a lot, but everybody will be able to see them.

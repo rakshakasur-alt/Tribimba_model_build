@@ -152,3 +152,12 @@ def test_a_new_scan_asks_what_the_item_is_like(qapp):
         tips.append(d.kind_tip.text())
     assert tips[0] == "" and "newspaper" in tips[1] and "powder" in tips[2] and "powder" in tips[3]
     d.deleteLater()
+
+
+def test_the_documents_the_window_opens_are_there():
+    import app
+
+    for f in ("docs/user-guide.md", "THIRD_PARTY_NOTICES.txt"):  # from source they lie one folder above src/, packaged next to the program
+        assert (app.ROOT / f).is_file()
+    packed = (app.ROOT / "installer" / "photogrammetry.spec").read_text("utf-8")
+    assert '("../docs/*.md", "docs")' in packed and '("../THIRD_PARTY_NOTICES.txt", ".")' in packed

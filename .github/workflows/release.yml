@@ -22,10 +22,11 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pip install "pyinstaller>=6.10,<7"
-          python cutout.py
+          python src/cutout.py
       - name: Tests (a release never goes out with a failing one)
         run: |
           python -m pip install -r requirements-dev.txt
+          python src/native.py
           python -m ruff check .
           python -m pytest -q
       - name: Version
@@ -33,7 +34,7 @@ jobs:
         shell: bash
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build app folder
-        run: pyinstaller --noconfirm photogrammetry.spec
+        run: pyinstaller --noconfirm installer/photogrammetry.spec
 
       - name: Upload app for signing
         if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}

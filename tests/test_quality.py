@@ -126,3 +126,4 @@ def test_verdict_counts_photos_and_cut_outs():
     assert quality.verdict({**mesh_cup, "size": [0.87, 0.87]}, 60, 62, 60)["status"] == quality.FAILED  # a real mug without its handle
     assert quality.verdict({**mesh_cup, "fit": 0.13, "size": [0.43, 1.03]}, 60, 62, 60)["status"] == quality.USABLE  # a real clear bottle, in a box far too wide
     assert quality.verdict({**fit, "worst": 0.2}, 60, 62, 60)["status"] == quality.USABLE
+    assert quality.verdict({**fit, "checked": 0.44}, 60, 62, 60)["status"] == quality.USABLE  # a known plain mug, its inside too shallow

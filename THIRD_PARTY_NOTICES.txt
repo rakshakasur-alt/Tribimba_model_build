@@ -22,11 +22,11 @@ psutil                 BSD-3-Clause
 lxml                   BSD-3-Clause
 ONNX Runtime           MIT (with Microsoft's DirectML library, redistributed under its own licence, included in the package)
 flatbuffers, protobuf  Apache-2.0, BSD-3-Clause
-SAM 2.1 tiny (model)   Apache-2.0, copyright Meta Platforms, Inc.; converted to ONNX by the onnx-community project,
-                       files unchanged: https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX
+SAM 2.1 tiny (model)   Apache-2.0, copyright Meta Platforms, Inc.; changed: converted to ONNX for pictures of 896 x 896 pixels, weights of
+                       the encoder stored in 8 bits (tools/export_cutout.py): https://huggingface.co/facebook/sam2.1-hiera-tiny
                        licence text: https://www.apache.org/licenses/LICENSE-2.0
 Depth Anything 3 Small (model)   Apache-2.0, copyright ByteDance Ltd. and/or its affiliates; changed: converted to ONNX for 4 photos
-                       with known cameras, weights stored in 16 bits (tools/export_depth.py):
+                       with known cameras, weights stored in 8 and 16 bits (tools/export_depth.py):
                        https://huggingface.co/depth-anything/DA3-SMALL
                        licence text: https://www.apache.org/licenses/LICENSE-2.0
 networkx               BSD-3-Clause
@@ -37,5 +37,3 @@ Optional add-ons (downloaded only when you click Install)
 USDZ export: usd-core 26.11      LicenseRef-TOST-1.0 (Tomorrow Open Source Technology License 1.0, as stated in the
                                  package metadata; read the licence shipped inside the package)
 HEIC photos: pillow-heif 1.9.0   BSD-3-Clause (bundles libheif, LGPL-3.0, and codecs with their own licences)
-GPU acceleration: pyopencl 2026.1.5, pytools 2026.1.1, platformdirs 4.16.0   MIT; typing_extensions 4.16.0   PSF-2.0;
-                  siphash24 1.9   Apache-2.0 OR LGPL-2.1-or-later (pyopencl bundles the Khronos OpenCL ICD loader, Apache-2.0)

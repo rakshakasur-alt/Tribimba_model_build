@@ -94,24 +94,61 @@ def test_finds_a_plain_item_on_its_table(scene, floor):
     assert pts[:, 2].max() > 1.8 and -0.05 < pts[:, 2].min() < 0.5 and np.abs(pts[:, :2]).max() < 1.3
 
 
-def test_measures_a_plain_item(scene):
-    images, cams, ks, masks, *points = scene
-    lo, hi = np.array([-1.2, -1.2, 0]), np.array([1.2, 1.2, 2.2])
-    found, looks, room = depth.measure(Fake(), images, cams, ks, masks, *points, lo, hi, True)
+def form_of_the_ball(scene, back=0, rim=0):
+    """How far off its form is, held by 20 measured spots per photo, `back` of them seen through it on its far side, and `rim` sure ones."""
+    images, cams, ks, masks, *_ = scene
+    rng, at, sure = np.random.default_rng(0), {}, {}
+    for i, cam in enumerate(cams):
+        d, on = trace(cam, K, 640, 480)
+        ys, xs = rng.permutation(np.argwhere(on))[:20 + rim].T
+        p = (np.column_stack([xs, ys, np.ones(20 + rim)]) @ np.linalg.inv(K).T * d[ys, xs, None] - cam[1]) @ cam[0]
+        eye = -cam[0].T @ cam[1]
+        ray = (p - eye) / np.linalg.norm(p - eye, axis=1)[:, None]
+        far = p - 2 * ((p - BALL) * ray).sum(1)[:, None] * ray  # where the line of sight leaves the ball
+        at[i], sure[i] = np.vstack([far[:back], p[back:20]]), p[20:]
+    look = {i: (-c[0].T @ c[1] - BALL) / np.linalg.norm(-c[0].T @ c[1] - BALL) for i, c in enumerate(cams)}
+    found = depth.form(Fake(), images, cams, ks, masks, list(range(len(cams))), BALL, 1.2, look, at, sure)
     off = []
-    for i, (d, k, w) in found.items():
-        true = trace(looks[i], k, depth.SIDE, depth.SIDE)[0]
-        off.append(np.nanmedian(np.abs(d - true)))
-        assert w.max() == pytest.approx(depth.GUESS)  # nothing was matched, so nothing may count as measured
-    assert np.median(off) < 0.03  # 1.5 % of its size; the model alone was up to 3 % of the distance (0.18) off
-    assert (room[0] < [-0.9, -0.9, 0.01]).all() and (room[1] > [0.9, 0.9, 1.9]).all()
+    for cam, k, d in found.values():
+        true, on = trace(cam, k, *d.shape[::-1])
+        off.append(np.nanmedian(np.where(on & (d > 0), np.abs(d - true), np.nan)))
+    assert len(found) >= 12
+    return np.median(off)
 
 
-def test_too_thin_to_measure_is_no_crash():
-    d = np.full((depth.SIDE, depth.SIDE), np.nan, np.float32)
-    d[250, 100:130] = 5
-    cam = np.eye(3), np.zeros(3)
-    assert depth._reach({i: (d, K, d) for i in range(8)}, {i: cam for i in range(8)}, False) is None
+def test_gives_a_plain_item_its_form(scene):
+    assert form_of_the_ball(scene) < 0.06  # 3 % of its size; the model alone is up to 3 % of the distance (0.18) off
+
+
+def test_the_back_of_a_clear_item_does_not_pull_its_front_in(scene):
+    """Real clear bottle: its back was measured through its front, the form was pulled in there by 13 % of its size, and the base was torn."""
+    assert form_of_the_ball(scene, back=18, rim=12) < 0.03
+
+
+@pytest.mark.parametrize("fails", ["open", "run"])
+def test_a_graphics_card_that_fails_hands_over_to_the_processor(monkeypatch, fails):
+    ort = pytest.importorskip("onnxruntime")
+    opened = []
+
+    class Session:
+        def __init__(self, file, options, providers, **how):
+            self.card = providers != ["CPUExecutionProvider"]
+            opened.append(self.card)
+            if self.card and fails == "open":
+                raise RuntimeError("no memory")
+
+        def run(self, names, given):
+            if self.card:
+                raise RuntimeError("driver fault")
+            return ["answer"]
+
+    monkeypatch.setattr(ort, "InferenceSession", Session)
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(cutout.Net, "fault", "")
+    assert cutout.Net("a model", False).run(None, {}) == ["answer"] and opened == [False] and not cutout.Net.fault  # box not ticked: the card is not asked
+    assert cutout.Net("a model", True).run(None, {}) == ["answer"] and opened == [False, True, False] and cutout.Net.fault
+    cutout.Net("the next model", True)  # it is not tried again in this build
+    assert opened[3:] == [False]
 
 
 def test_a_full_pc_or_a_missing_file_is_no_crash(monkeypatch):

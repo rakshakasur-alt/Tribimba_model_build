@@ -2,18 +2,62 @@
 
 ## Unreleased
 
-- Plain, shiny, see-through, thin and large items get their real shape. A second AI model (Depth Anything 3 Small, 95 MB) knows what
+- **The project folder has a new order.** The program is in `src/`, slow measurements in `benchmarks/`, guides in `docs/`, sample scripts in `examples/`, and all
+  packaging in `installer/`. From source the app now starts with `python src/app.py`, the command line with `python src/main.py`. Scans, settings and models are
+  not affected. **Help → User guide** opens the guide in `docs/`.
+- New documents: a longer README, ARCHITECTURE, CONTRIBUTING, SECURITY, a code of conduct, guides for the command line, file formats, troubleshooting and releases, and a
+  description at every function in `src/`.
+- **"Use graphics card" does what it says.** Ticked: all AI models run on the graphics card, on a laptop on its own card and no longer on the weak graphics
+  inside the processor, and the rest of the build uses all cores the power setting allows. Not ticked (now the default): the card is not touched, and a build
+  takes two cores at most. If the card fails, the processor carries on and the report says so.
+- **Filled dishes come first**: bowls, plates and trays with food get smooth, closed outsides. Small holes in walls are closed, unless photos
+  look through them, and lumps are evened out where the shape was only guessed; what was measured stays as it is.
+- One box drawn on an imported video is enough: the item is followed from photo to photo, also when the photos are far apart. A plate is cut
+  out with its rim, not only the food on it.
+- Dark and plain photos keep their weak points, so more photos find their place (a red plate: 80 of 80, it was 41), and a video filmed sideways gives as many photos as an upright one.
+- **The table is found also when it is plain.** Until now this took sharp points on it, which most kitchen tables don't have. Now the photos are laid
+  onto a guessed table until they show the same picture there; stains, grain and shadows are enough. The item stands upright, ends where the
+  table begins, and shadows or a cloth under it stay out. Where no table can be found (a cloth with deep folds), the foot is estimated.
+- A napkin or a sheet of paper under a dish is no longer built as a part of it: what is measured to lie flat on the table is left out, up to where its colour ends.
+- A large item with photos from one side only no longer gets the walls of the room built into it: when the outlines grow far beyond the first ones, the first ones stay.
+- A PC with 4 GB of memory is no longer warned away from Normal, and may use High: the limits now come from measured builds (Draft 0.8, Normal 1.1, High 1.4 GB). A long video gives at most 100 photos, spread evenly.
+- Food is no longer taken for the table, and a thin plate no longer gets a hole where it is cut flat.
+- The space under a bowl's belly stays empty: only photos that can see a spot decide what is there.
+- Bowls, cups and plates narrow towards their foot all the way round, also where photos from low down exist on one side only.
+- A bowl full of food keeps its rim: following one drawn box from photo to photo, the outline used to shrink to the food.
+- Sides that no photo shows get a smooth colour from what is around them, no longer hard patches.
+- The app says when photos from low down are missing: without them the lower outside of a bowl is only estimated.
+- No table colour on the item: colour is taken only from inside its outline.
+- Small PCs (two cores, 4 GB) get Normal quality on both cores by default. They used to get Draft on one core that rested half of the time.
+- The AI files are 94 MB instead of 250 and work faster.
+- **A new engine for the shape, made for PCs without a graphics card.** It measures the distance of every spot on the item by comparing the
+  photos with each other (written in C++, on the processor), and joins what several photos agree on. Hollow items come out hollow:
+  before, a real patterned bowl built without a graphics card was a closed lump. On items of known shape 97 to 100 % of
+  the surface is now within 2 % of the item's size (a bowl, a box, a printed and a plain vase). The inside of a deep plain mug is still
+  only an estimate (67 %), and the app says so.
+- The same photos give the same shape with and without a graphics card. The OpenCL add-on is gone.
+- Less memory: a hard case (plain mug, 40 photos, Normal) needs 1.1 GB instead of 1.5. The photos are kept compressed while they
+  are not looked at, and the graphics drivers are no longer loaded for nothing.
+- The AI models need half the memory for the same answers: 0.4 GB instead of 1.0 to cut out, 0.5 instead of 0.6 for the form.
+- Which of the AI's answers is right is decided by the points matched on the item. Where none is, the AI is asked again with some
+  points on the item and some beside it. Outlines the AI made itself count; those worked out from the other photos only say where to look.
+- The AI looks at 30 photos spread round the item; the shape says where the item is in the rest.
+- What lies under the item is no longer added to its outline where it reaches past the phone's white frame.
+- Thin walls of plain items stay closed. Their inside is only guessed, and a guess behind the outside used to leave holes, or no base at all.
+  Now no guess lies behind the item's far side, and where a photo shows the item, the model is solid.
+- The outlines hold the AI model's form of a plain item in place; what was measured fine-tunes it only where the two agree. A few wrong
+  distances used to pull a whole side in.
+- A model is not called **Good** when more than half of the item is too plain to be checked.
+- Plain, shiny, thin and large items get their real shape. A second AI model (Depth Anything 3 Small, 48 MB) knows what
   things look like where the photos show no detail to compare. It first finds what stands on the table, so the cut-out AI is told
-  exactly what to cut out, then it gives the form; real texture still gives the fine detail. A clear bottle has its base and cap, a
+  exactly what to cut out, then it gives the form; real texture still gives the fine detail. A
   headphones' band and a mouse's cable are open loops, and a backpack comes out without the room behind it.
 - Photos from all sides are tied together through the table. The phone's tilt turns each photo into a view straight down on it, where
   photos from far apart still match. Before, one side of an item could hang on the rest by 20 points and end up turned or too small
   (a mug's torn handle, a jar's twisted lid), and photos were left out. The camera step is faster for it.
 - An item under a glass dome keeps both: what stands inside, and the glass as a see-through part of its own (in GLB and in the app;
   the other formats hold the solid part).
-- The model's edges are pulled onto the outlines in the photos. How strictly the outlines carve is now chosen per scan, so the gap
-  under a mug's handle stays open, and a cable or stalk too thin for the smoothing is put back.
-- Both AI models are used on PCs with little free memory: 0.6 to 0.8 GB with a graphics card, 1.1 GB without. If there is less, the
+- Both AI models are used on PCs with little free memory: 0.3 GB for the cut-out, 0.65 GB for the form of plain items. If there is less, the
   report says so and the next build tries again, instead of keeping the rough shape.
 - Plain items get their photos: the app used to refuse photos with too little detail on the item and still said "Good".
   In a test with 20 items this left 5 with a single photo and others with gaps of 50° and more.
@@ -32,9 +76,6 @@
   (handles, cable loops, a headphones' band). A box that holds only a part of the item in one photo no longer cuts a corner off, and
   neither does the phone's white frame when the item reaches past it.
 - A cloth that hangs down round a stool is recognised as the table, so the model ends flat there instead of in rags.
-- Without a graphics card the AI cuts out 30 photos spread round the item and the shape gives the outlines of the rest. The
-  AI needs less than half of the memory it did. As on a PC with 4 cores and no graphics card, Normal takes 40 % less time
-  over 17 scans (2 to 4.5 minutes each) and never more than 1.5 GB of memory, it was up to 3.2 GB.
 - Boxes on a table are measured along their sides, not across their corners.
 - An honest verdict: a model built from one side only, with more than half of the item missing or much larger than the item in
   the photos, is **Failed**. A missing cable no longer fails a good model; the app says that it is missing.
@@ -46,12 +87,9 @@
   are wrong, the pictures don't match. A failed build is never announced as "Done" and never replaces an earlier model
   that passed. Models built before this say "Not checked" until they are built again.
 - The item is cut out of its background by a small AI model that ships with the app and runs on your PC (no internet, no
-  photos sent anywhere): on the graphics card when there is one, else on the processor. It is told where the item is by the
+  photos sent anywhere), on the processor. It is told where the item is by the
   solved cameras, and photos that disagree with the others are asked again. In a real scan of a pen holder on a magazine,
   26 of 91 outlines used to be thrown away; now none. The old colour method is the backup (Step settings, "Cutting out").
-- More accurate size: every model came out about 1 voxel too thick on each side (0.3 to 1 mm), and depths were measured
-  up to half a small pixel off. The finished surface is now moved onto the measured depths. A test box of 120 x 80 mm
-  measures 1.3 % and 2.4 % too large instead of 3.4 % and 5.4 %.
 - The inside of a bowl on a plain table is no longer taken for the table, which cut the bowl's base off.
 - Reopening a scan, or reloading the phone's page, no longer ruins it: the phone's compass then counts from a new
   direction, and every photo from before was turned down (63 of 92 in a real scan). The jump is now measured from the photos.
