@@ -57,17 +57,28 @@ It is tuned for things that stand on a table, and first of all for **filled dish
 | Free disk   | 2 GB                         | 5 GB        |
 | Graphics    | built in, DirectX 11 / OpenGL 3.3 (for the 3D preview only) | |
 | Screen      | 1366 × 768                   |             |
-| System      | Windows 10/11 64-bit, or Linux 64-bit (from source) | |
+| System      | Windows 10/11 64-bit, or Linux 64-bit (Ubuntu 22.04, Debian 12 or newer) | |
 
 A phone is optional; any recent Android or iPhone browser will do. **Tools → Check my PC** tells you how your PC does.
 
 ## Install
 
-### Windows installer
+### Installer
 
-There is no published release yet; until then, [install from source](#install-from-source). Once there is one, get `PhotogrammetrySetup-<version>.exe` from the
-[releases page](https://github.com/rakshakasur-alt/Tribimba_model_build/releases) and run it. No admin rights are needed; it installs for you only, unless you choose "all users". Windows may show a SmartScreen notice for a new publisher: check that the publisher name is right, then
-choose *More info → Run anyway*.
+Get the file for your system from the [latest release](https://github.com/rakshakasur-alt/Tribimba_model_build/releases/latest).
+
+**Windows 10/11:** run `PhotogrammetrySetup-<version>.exe`. No admin rights are needed; it installs for you only, unless you choose "all users".
+The installer is not signed yet, so Windows shows a blue notice ("Windows protected your PC"): choose *More info → Run anyway*.
+
+**Ubuntu 22.04 or newer, Debian 12 or newer** (64-bit Intel or AMD): open `photogrammetry_<version>_amd64.deb` with the software installer, or run
+
+```
+sudo apt install ./photogrammetry_*_amd64.deb
+```
+
+Then start **Photogrammetry** from the menu, or type `photogrammetry`. To remove it: `sudo apt remove photogrammetry`. On other Linux systems, install from source.
+
+To check a download, compare its SHA-256 with `checksums.txt` on the release page: `certutil -hashfile <file> SHA256` on Windows, `sha256sum <file>` on Linux.
 
 ### Install from source
 
@@ -184,7 +195,7 @@ benchmarks/     how true, fast and small are the models: slow measurements, not 
 examples/       ready-to-run scripts
 docs/           guides
 tools/          make the AI model files from the published weights
-installer/      packaging: PyInstaller, and Inno Setup for Windows
+installer/      packaging: PyInstaller, Inno Setup for Windows, a .deb for Linux
 .github/        CI, release workflow, issue and pull request forms
 ```
 

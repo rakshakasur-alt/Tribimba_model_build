@@ -1,6 +1,7 @@
 # Releasing
 
-For maintainers. A version tag builds, tests, signs and publishes the Windows installer (`.github/workflows/release.yml`).
+For maintainers. A version tag builds, tests and publishes the Windows installer and the Linux package (`.github/workflows/release.yml`). Both are installed on clean
+systems first (Windows, Ubuntu 22.04 to 26.04, Debian 12 and 13), where they must start and build a good model. If anything fails, nothing is published.
 
 ## Before
 
@@ -9,7 +10,8 @@ For maintainers. A version tag builds, tests, signs and publishes the Windows in
 3. Scan a real item with the phone and build it, with and without **Use graphics card**.
 4. The AI model files listed in `src/cutout.py` (`FILES`, `DEPTH_FILES`) lie in the `models-1` branch. Test it: delete `src/models` and run `python src/cutout.py`.
 5. Raise the version in `src/util.py` (`__version__`) and `pyproject.toml`.
-6. In `CHANGELOG.md`, rename *Unreleased* to the version and its date.
+6. In `CHANGELOG.md`, rename *Unreleased* to the version and its date, and bring `docs/release-notes.md` (the text on the release page) up to date.
+7. Push to the branch `release-check`: it does everything but publish.
 
 ## Release
 
@@ -18,10 +20,10 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-The installer is signed when the repository has the variables `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_PROJECT_SLUG` and the secret `SIGNPATH_API_TOKEN`. Without them it is
+The Windows installer is signed when the repository has the variables `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_PROJECT_SLUG` and the secret `SIGNPATH_API_TOKEN`. Without them it is
 built unsigned, and the app's own updater refuses it on purpose. To switch the updater on, set `UPDATE_REPO` in `src/updater.py`.
 
-## Build the installer by hand
+## Build the installers by hand
 
 ```
 pip install -r requirements.txt "pyinstaller>=6.10,<7" ziglang==0.17.1
@@ -33,7 +35,7 @@ ISCC.exe /DAppVersion=1.0.0 installer\setup.iss                          # Inno 
 
 Start `dist/Photogrammetry/Photogrammetry.exe` on a PC without Python before you publish it.
 
-On Linux, first `sudo apt install binutils libpython3.11`; then the same first four commands make `dist/Photogrammetry/Photogrammetry` (0.9 GB) for that system and newer ones. The release workflow builds the Windows installer only.
+On Linux, first `sudo apt install binutils libpython3.11`; then the same first four commands make `dist/Photogrammetry/Photogrammetry`, and `sh installer/deb.sh` packs it for that system and newer ones.
 
 ## New AI model files
 

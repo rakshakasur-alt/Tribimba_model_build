@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-31
 
-- **Works on Linux** (64-bit Intel or AMD, from source; tested on Ubuntu 24.04). The installation failed there, because one package exists for Windows only.
+- **Installers for Windows and for Ubuntu and Debian** on the release page.
+- **Works on Linux** (64-bit Intel or AMD). The installation from source failed there, because one package exists for Windows only.
   *Use graphics card* is greyed out on Linux, since it needs DirectX, and the PC check gives the firewall hint that fits the system.
 - **The project folder has a new order.** The program is in `src/`, slow measurements in `benchmarks/`, guides in `docs/`, sample scripts in `examples/`, and all
   packaging in `installer/`. From source the app now starts with `python src/app.py`, the command line with `python src/main.py`. Scans, settings and models are
@@ -139,7 +140,7 @@
 - Set the real size on any built model (height, longest side, width or depth), also over the mat's size; Clear goes back.
 - View → Dark mode; warnings are readable in dark mode.
 
-## 1.0.0 — first release (unreleased)
+### The first version, before the changes above
 
 - Guided 3-step capture from a phone (QR pairing, browser page, main rear camera only) or a webcam, with live
   guidance: item lost, cut off, distance, centre, speed, sharpness, light, texture, keep the mat in view.

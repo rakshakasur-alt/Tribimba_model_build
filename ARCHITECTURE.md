@@ -41,7 +41,7 @@ flowchart LR
 | `examples/` | Scripts for trying it out and for driving it from other programs |
 | `docs/` | Guides |
 | `tools/` | Make the AI model files from the published weights |
-| `installer/` | `photogrammetry.spec` (PyInstaller) and `setup.iss` (Inno Setup) |
+| `installer/` | `photogrammetry.spec` (PyInstaller), `setup.iss` (Windows installer), `deb.sh` (Linux package), `check_build.py` (does the installed app build a good model) |
 
 ## Modules
 

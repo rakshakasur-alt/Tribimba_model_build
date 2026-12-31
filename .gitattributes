@@ -2,3 +2,4 @@
 *.onnx binary
 *.jpg binary
 *.png binary
+*.sh text eol=lf

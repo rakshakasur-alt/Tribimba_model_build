@@ -1,4 +1,5 @@
-# Tag vX.Y.Z -> signed Windows installer + checksums.txt on a GitHub release.
+# Tag vX.Y.Z -> Windows installer, Linux package and checksums.txt on a GitHub release. Both are installed on clean systems and build a model first;
+# if anything fails, nothing is published. A push to the branch release-check does the same without publishing.
 # Signing: SignPath Foundation (free for open source). Set repository variables SIGNPATH_ORGANIZATION_ID and
 # SIGNPATH_PROJECT_SLUG, and the secret SIGNPATH_API_TOKEN. The certificate never touches this repository.
 # Without them the release is built unsigned (and the in-app updater refuses it, by design).
@@ -6,8 +7,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["release-check"]
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -32,7 +34,10 @@ jobs:
       - name: Version
         id: v
         shell: bash
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(sed -n 's/^__version__ = "\([0-9.]*\)".*/\1/p' src/util.py)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then echo "::error::the tag is not the version in src/util.py ($version)"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build app folder
         run: pyinstaller --noconfirm installer/photogrammetry.spec
 
@@ -79,11 +84,131 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: installer/Output
 
-      - name: Checksums
-        shell: bash
-        run: cd installer/Output && sha256sum PhotogrammetrySetup-*.exe > checksums.txt && cat checksums.txt
-      - name: Publish release
-        shell: bash
+      # what follows tries the installer the way a user would
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = Start-Process (Get-Item installer/Output/PhotogrammetrySetup-*.exe) '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -PassThru
+          if (-not $setup.WaitForExit(600000) -or $setup.ExitCode) { "::error::the installer failed: $($setup.ExitCode)"; exit 1 }
+          "APP=$env:LOCALAPPDATA\Programs\Photogrammetry" >> $env:GITHUB_ENV
+      - name: The window opens
+        shell: pwsh
+        run: |
+          Start-Sleep 40  # a silent installation starts the app
+          $window = Get-Process Photogrammetry -ErrorAction SilentlyContinue
+          if (-not $window.MainWindowTitle) { "::error::no window: $($window | Out-String)"; exit 1 }
+          $window | Stop-Process
+          if (Select-String "preview disabled" "$env:APPDATA\Photogrammetry\logs\app.log") { "::error::the 3D view does not work"; exit 1 }
+      - name: It builds a good model
+        shell: pwsh
+        run: |
+          python benchmarks/truth.py --work demo --only curry --make-only
+          $build = Start-Process "$env:APP\Photogrammetry.exe" '--cli build demo/curry --quality draft --power full --known height=76mm --formats glb --force' -PassThru -Wait
+          if ($build.ExitCode) { "::error::the build failed: $($build.ExitCode)"; exit 1 }
+          python installer/check_build.py demo/curry
+      - name: Remove it
+        shell: pwsh
+        run: |
+          Start-Process "$env:APP\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if (Test-Path "$env:APP\Photogrammetry.exe") { "::error::the app is still there"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: installer/Output/PhotogrammetrySetup-*.exe
+
+  linux:
+    runs-on: ubuntu-22.04  # the oldest system the package is for
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils libegl1 libgl1 libdbus-1-3 libfontconfig1 libsm6 libxext6 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1
+          python -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
+          python src/cutout.py
+      - name: Tests (a release never goes out with a failing one)
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python src/native.py
+          python -m pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Build the package, and photos to try it with
+        run: |
+          pyinstaller --noconfirm installer/photogrammetry.spec
+          sh installer/deb.sh
+          python benchmarks/truth.py --work demo --only curry --make-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: installer/Output/photogrammetry_*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photos
+          path: demo
+          retention-days: 1
+
+  linux-try:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12", "debian:13"]
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: photos
+          path: demo
+      - name: Install it
+        run: |
+          apt-get update
+          apt-get install -y ./photogrammetry_*.deb
+      - name: The PC check finds everything
+        run: |
+          photogrammetry --cli check | tee check.txt
+          if grep FAIL check.txt; then echo "::error::$(grep FAIL check.txt)"; exit 1; fi
+      - name: The window opens
+        run: |
+          apt-get install -y xvfb xauth python3
+          code=0; timeout 40 xvfb-run -a photogrammetry || code=$?
+          if [ $code != 124 ]; then echo "::error::the window closed by itself: $code"; exit 1; fi
+          if grep "preview disabled" $HOME/.local/share/Photogrammetry/logs/app.log; then echo "::error::the 3D view does not work"; exit 1; fi
+      - name: It builds a good model
+        run: |
+          photogrammetry --cli build demo/curry --quality draft --power full --known height=76mm --formats glb --force
+          python3 installer/check_build.py demo/curry
+      - name: Remove it
+        run: |
+          apt-get remove -y photogrammetry
+          test ! -e /opt/photogrammetry
+
+  publish:
+    needs: [windows, linux-try]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "{windows,linux}"
+          path: files
+          merge-multiple: true
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" installer/Output/PhotogrammetrySetup-*.exe installer/Output/checksums.txt --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md
+        run: |
+          (cd files && sha256sum *.exe *.deb > checksums.txt && cat checksums.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Photogrammetry ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
