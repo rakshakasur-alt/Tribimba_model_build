@@ -5,7 +5,8 @@ app still download it. A new model gets a new name.
 
 | File | Used by | Made with |
 |---|---|---|
-| `sam21_tiny_896_encoder.onnx`, `sam21_tiny_896_decoder.onnx` | the current version: cutting the item out | `tools/export_cutout.py` |
+| `sam21_tiny_896_encoder_2.onnx`, `sam21_tiny_896_decoder.onnx` | the current version: cutting the item out | `tools/export_cutout.py` |
+| `sam21_tiny_896_encoder.onnx` | nothing any more: with ONNX Runtime 1.24.4 it sometimes gave garbage. `_2` holds the same weights | |
 | `depth_anything_3_small_392_8bit.onnx` | the current version: the form of plain items | `tools/export_depth.py` |
 
 Both models are under the Apache License 2.0 (see `LICENSE`).
