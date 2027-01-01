@@ -16,8 +16,8 @@ systems first (Windows, Ubuntu 22.04 to 26.04, Debian 12 and 13), where they mus
 ## Release
 
 ```
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
 The Windows installer is signed when the repository has the variables `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_PROJECT_SLUG` and the secret `SIGNPATH_API_TOKEN`. Without them it is
@@ -30,7 +30,7 @@ pip install -r requirements.txt "pyinstaller>=6.10,<7" ziglang==0.17.1
 python src/cutout.py
 python src/native.py
 pyinstaller --noconfirm installer/photogrammetry.spec                    # -> dist/Photogrammetry
-ISCC.exe /DAppVersion=1.0.0 installer\setup.iss                          # Inno Setup 6 -> installer/Output
+ISCC.exe /DAppVersion=1.0.1 installer\setup.iss                          # Inno Setup 6 -> installer/Output
 ```
 
 Start `dist/Photogrammetry/Photogrammetry.exe` on a PC without Python before you publish it.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 — 2027-01-01
+
+- **The 3D view shows the model in the installed app too.** The installers of 1.0.0 lacked the Qt plugin that reads model files, so the view stayed empty; the models
+  themselves were built and exported. The release is now tried with a real model in the window, and the log says when the view cannot load one.
+- **No more hole in the wall of a bowl that was measured well.** Where a wall is thin, its two sides can cancel each other out. Such a spot is now closed wherever photos
+  measured a surface. It was missed when the far side of the bowl showed through it. Whether a hole stayed hung on tiny differences between the outlines: the same scan
+  had one when built on the processor, and none with the graphics card.
+
 ## 1.0.0 — 2026-12-31
 
 - **Installers for Windows and for Ubuntu and Debian** on the release page.

@@ -1,7 +1,7 @@
-; Inno Setup 6 script. Build: ISCC.exe /DAppVersion=1.0.0 installer\setup.iss  (after pyinstaller installer/photogrammetry.spec)
+; Inno Setup 6 script. Build: ISCC.exe /DAppVersion=1.0.1 installer\setup.iss  (after pyinstaller installer/photogrammetry.spec)
 ; Per-user install by default, no admin needed; "all users" offered. Core only: optional features are in-app add-ons.
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 [Setup]

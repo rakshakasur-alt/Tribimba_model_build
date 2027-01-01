@@ -1501,6 +1501,7 @@ class MainWindow(QMainWindow):
                 log.warning("preview disabled: %s", [e.toString() for e in w.errors()])
                 return None, False
             w.rootObject().solidWanted.connect(self._solid_preview)
+            w.rootObject().loaded.connect(lambda ok, why: log.info("3D view: model loaded") if ok else log.warning("3D view: could not load the model: %s", why))
             return w, True
         except Exception:
             log.exception("preview disabled")

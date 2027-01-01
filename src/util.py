@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 APP_NAME = "Photogrammetry"
 FORMAT_VERSION = 1  # scan.json layout; bump + migrate in load_scan() when it changes
 

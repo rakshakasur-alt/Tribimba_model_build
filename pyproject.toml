@@ -1,6 +1,6 @@
 [project]
 name = "photogrammetry"
-version = "1.0.0"
+version = "1.0.1"
 description = "Photos or video of an object -> measured, textured 3D model, on a normal PC without a graphics card."
 requires-python = ">=3.11"
 license = "MIT"

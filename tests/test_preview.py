@@ -2,6 +2,7 @@
 
 import io
 import os
+import time
 
 import numpy as np
 import pytest
@@ -73,6 +74,26 @@ def test_viewer_loads_with_no_more_lights_than_qt_draws(qapp):
     for i in range(3):
         root.setProperty("lighting", i)
         assert root.property("ambient") > 0
+
+
+def test_viewer_shows_a_model_and_the_log_says_when_it_cannot(qapp, tmp_path, caplog):
+    import app
+
+    good, bad = tmp_path / "good.glb", tmp_path / "bad.glb"
+    trimesh.creation.box((0.1, 0.1, 0.1)).export(good)
+    bad.write_bytes(b"not a model")
+    w = app.MainWindow()
+    assert w.preview_ok
+    for glb, status in ((good, "ok"), (bad, "error")):
+        w.show_model(glb)
+        for _ in range(100):
+            qapp.processEvents()
+            if w.preview.rootObject().property("status") == status:
+                break
+            time.sleep(0.05)
+        assert w.preview.rootObject().property("status") == status
+    assert "3D view: could not load the model" in caplog.text
+    w.deleteLater()
 
 
 def test_the_app_never_calls_a_failed_model_done(qapp, tmp_path):
