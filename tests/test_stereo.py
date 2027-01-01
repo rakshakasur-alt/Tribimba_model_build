@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import pytest
 import trimesh
+from scipy.ndimage import gaussian_filter
 from test_sfm import look_at
 
 import cutout
@@ -247,6 +248,22 @@ def test_a_form_is_fastened_to_what_is_known():
         assert np.abs(view.form[20:100] - 100).max() < 0.1 and np.abs(view.form[218:222, 126:130] - there).max() < 0.2, view.form[::16, 128]
 
 
+def test_a_weak_spot_in_a_measured_wall_is_closed_though_the_far_side_is_behind_it():
+    """Real empty bowl, built without the graphics card: 9 x 12 % of its size, measured from both sides by 14 photos, a bit under half solid. The single solid
+    cells in it passed for a wall, or the far side behind it did, and it was too wide for the small holes. Built with the card it was a little narrower."""
+    views = measured(False)
+    field, origin, v = stereo.solid(views, 110)
+    x, y, z = np.meshgrid(*(origin[i] + (np.arange(n) + 0.5) * v for i, n in enumerate(field.shape)), indexing="ij", sparse=True)
+    weak = (x > 30) & (np.hypot(y, z + 20) < 6)
+    field[weak] *= 0.45 / field[weak].max()
+    field[weak & (field > 0.3) & (np.random.default_rng(0).random(field.shape) < 0.3)] = 0.55
+    through = lambda: (gaussian_filter(field, mesh.SOFT).max(0, where=np.broadcast_to(x > 30, field.shape), initial=0) > 0.5)[np.hypot(y, z + 20)[0] < 5].mean()  # noqa: E731
+    assert through() < 0.1
+    for _ in range(3):
+        stereo._close(views, field, origin, v)
+    assert through() > 0.9, through()
+
+
 def wall():
     field = np.zeros((120, 120, 60), np.float32)
     field[10:110, 10:110, 28:31] = 1
@@ -277,6 +294,27 @@ def test_a_hole_that_photos_look_through_stays(monkeypatch):
     field, before = wall(), wall()
     stereo._skins([], field, np.zeros(3), 1.0)
     assert field[42, 42].max() == 1 and (field[50:] == before[50:]).all()
+
+
+def test_a_speck_is_closed_though_outlines_say_otherwise(monkeypatch):
+    """Real empty bowl: 15 holes of 1 or 2 cells stayed open, by outlines that were one pixel off."""
+    monkeypatch.setattr(stereo, "_within", lambda views, p: np.zeros(len(p), bool))
+    field = np.zeros((300, 300, 20), np.float32)
+    field[10:290, 10:290, 8:11] = 1
+    field[100:102, 100:102] = field[200:210, 200:210] = 0
+    stereo._skins([], field, np.zeros(3), 1.0)
+    assert field[100:102, 100:102].max(2).min() == 1 and field[204, 204].max() == 0
+
+
+def test_the_far_side_behind_a_rim_is_no_hole():
+    """Real empty bowl: with the far side counted as a hole behind it, the rim grew by 2 % of the height."""
+    shown, first = np.zeros((60, 60), np.float32), np.full((60, 60), 100, np.float32)  # the far side, all over
+    shown[30:] = first[30:] = 50  # the near wall, up to its rim
+    first[28:33] = 100  # the rim is measured a little higher than it was built
+    shown[28:30] = 50
+    first[44:48, 20:26] = 100  # a hole in the wall
+    found = stereo._holes(shown, first, 5)
+    assert found[44:48, 20:26].all() and found.sum() == 24
 
 
 def test_lumps_are_taken_out_of_what_is_only_guessed():

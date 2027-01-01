@@ -58,6 +58,7 @@ A mistake goes on this list when it is found, not when it is fixed. "Checked wit
 |---|---|---|---|
 | A bowl came out as a closed lump | depths guessed by AI and smoothed | fixed 12-28: distances are measured between photos | `truth.py` bowl |
 | Small holes right through thin walls | inside and outside are guessed from different photos and miss each other | fixed 12-30: closed by a thin skin (`stereo._skins`); wide openings and those the photos look through stay | `test_stereo.py` (3 tests) |
+| A wide hole in a well measured wall, only in the build without the graphics card | inside and outside cancelled each other out; stray solid cells and the far side behind it passed for the wall. With the card it was just narrow enough to be closed | fixed 2027-01-01: where photos measured a surface there is one (`stereo._close`) | `test_a_weak_spot_in_a_measured_wall_is_closed_though_the_far_side_is_behind_it` |
 | The first version of that closed nothing in walls thinner than 4 grid cells | the test ball reached through the hole from both sides | fixed 12-30, found in a full build of the curry bowl | `test_a_small_hole_with_thin_edges_is_closed` |
 | Holes through the bottom, thin floors torn | smoothing against nothing below the table | fixed 12-30: smoothed first, cut at the table after | `test_a_thin_floor_stays_closed` |
 | Lumps and waves on plain parts | guesses of many photos, each a little off | fixed 12-30: only what is guessed is evened out (`stereo.even_out`) | `test_lumps_are_taken_out_of_what_is_only_guessed` |

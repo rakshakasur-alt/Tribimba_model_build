@@ -52,6 +52,7 @@ BARELY = 0.03  # of the item's size: an outline this close to what was measured 
 CUT = 0.12  # share of the photos that must see past a spot before it is cut off
 WALL = 0.05, 0.1  # of the item's size: a guess this close to the far side of a wall is its inside, one from the second on is what lies in the bowl
 HOLE = 0.05  # of the item's size: narrower holes right through it are closed, unless photos look through them
+SPECK = 0.01  # of the item's size: holes smaller than this are closed in any case, outlines are not exact enough to tell
 ROUND, TOLD = 0.8, 0.08  # share of the edge that lies on a circle, seen from above; and of a ring that photos must see to speak for all of it
 EVEN = 0.055  # of the item's size: lumps up to about this wide are taken out of what was only guessed
 FLAT, BROAD = 0.017, 0.03  # of the item's size: what is no higher above the table and at least this broad lies under the item (paper: 0.3 to 2 % by the measurements)
@@ -779,38 +780,59 @@ def shut_foot(views: list[View], field: np.ndarray, lo, v: float, turn: np.ndarr
     field[tuple(at[_within(views, lo + (at + 0.5) * v)].T)] = 1
 
 
+def _holes(shown: np.ndarray, first: np.ndarray, reach: float) -> np.ndarray:
+    """Where a photo measured a surface (distance `shown`, 0: nothing), but the first solid thing in the line of sight (`first`) lies more than `reach` behind it,
+    with the wall all around: at the rim of a bowl the next thing is the far side, and that is no hole."""
+    behind = (shown > 0) & (first > shown + reach)
+    piece, near = cv2.connectedComponents(behind.astype(np.uint8))[1], np.ones((3, 3), np.uint8)
+    around = np.where(behind, 0, cv2.dilate(piece.astype(np.float32), near)).astype(int)
+    loose = first > cv2.dilate(np.where(behind, shown, 0), near) + reach
+    count = np.bincount(around.ravel(), minlength=piece.max() + 1)
+    return behind & (np.bincount(around.ravel(), loose.ravel(), len(count)) < 0.1 * count)[piece]
+
+
 def _close(views: list[View], field: np.ndarray, lo, v: float) -> bool:
-    """Where a photo shows the item, something solid is in the line of sight. A thin wall that is only guessed can be air from both sides: then
-    it is where the line comes closest to solid, and all around there the field is raised by what is missing. Lines without any sign of a
-    wall stay open: there the photos measured something behind. False: nothing to close."""
-    n = len(views[0].mask) // 2
-    solid, maybe = field > 0.5, (field > 0.1) & (field <= 0.5)
+    """Where a photo shows the item, something solid is in the line of sight, and where it measured a surface, that is where it is: through a hole
+    in a bowl's side the line still meets the far side. A thin wall can be air from both sides: then it is where the line comes closest to solid,
+    and all around there the field is raised by what is missing. Lines without any sign of a wall stay open: there the photos measured
+    something behind. False: nothing to close."""
+    n, reach = len(views[0].mask) // 2, BARELY * max(field.shape) * v
+    likely = gaussian_filter(field, mesh.SOFT)  # as the surface will be made from it: single solid cells are no wall
+    solid, maybe = likely > 0.5, (likely > 0.1) & (likely <= 0.5)
     wall, thin = ((lo + (np.argwhere(a) + 0.5) * v).astype(np.float32) for a in (solid & ~binary_erosion(solid), maybe))
-    has, lacks = field[maybe], np.zeros(len(thin), np.float32)
+    has, lacks = likely[maybe], np.zeros((2, len(thin)), np.float32)  # what each spot lacks by the outlines, and by the measured surfaces
+    del likely
 
     def cells(p, w):
         uv, z = mesh.project(p, *w.cam, w.k)
         c = np.floor((uv + 0.5) / 2).astype(np.int32)
         ok = np.flatnonzero((z > 0) & ((c >= 0) & (c < n)).all(1))
-        return ok, c[ok, 1] * n + c[ok, 0]
+        return ok, c[ok, 1] * n + c[ok, 0], z[ok]
 
     for w in [w for w in views if w.witness]:
-        hit = np.zeros(n * n, np.uint8)
-        hit[cells(wall, w)[1]] = 1
+        hit, first = np.zeros(n * n, np.uint8), np.full(n * n, np.inf, np.float32)
+        _, c, z = cells(wall, w)
+        hit[c] = 1
+        np.minimum.at(first, c, z.astype(np.float32))
         hit = cv2.morphologyEx(hit.reshape(n, n), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         item = (w.mask[::2, ::2] == 255).astype(np.uint8)
         piece = cv2.connectedComponents(1 - hit, connectivity=4)[1]
         hole = (hit == 0) & ~np.isin(piece, piece[(item == 0) & (hit == 0)])  # all around it is the item: a hole of any size, not a slit at its edge
         slit = cv2.erode(item, np.ones((5, 5), np.uint8)) & (1 - cv2.morphologyEx(hit, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)))
         gap = cv2.dilate(cv2.morphologyEx(slit, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)) | hole.astype(np.uint8), np.ones((3, 3), np.uint8)).ravel() > 0
-        if gap.any():
-            ok, c = cells(thin, w)
-            ok, c = ok[gap[c]], c[gap[c]]
-            most = np.zeros(n * n, np.float32)
-            np.maximum.at(most, c, has[ok])
-            lacks[ok] = np.maximum(lacks[ok], np.where(has[ok] > most[c] - 0.05, 0.6 - most[c], 0))
-    at = np.flatnonzero(lacks)
-    lacks[at] *= _within(views, thin[at], 0.03)  # the gap under a handle: only the few photos that look through it tell
+        shown = np.zeros((n, n), np.float32) if w.sure is None else np.where(w.firm(), w.depth, 0)[::2, ::2].astype(np.float32)
+        behind = _holes(shown, cv2.erode(first.reshape(n, n), np.ones((3, 3), np.uint8)), reach).ravel()
+        shown = shown.ravel()
+        if gap.any() or behind.any():
+            ok, c, z = cells(thin, w)
+            for lack, on in zip(lacks, (gap[c], behind[c] & (np.abs(z - shown[c]) < reach))):
+                spot, line, most = ok[on], c[on], np.zeros(n * n, np.float32)
+                np.maximum.at(most, line, has[spot])
+                lack[spot] = np.maximum(lack[spot], np.where(has[spot] > most[line] - 0.05, 0.6 - most[line], 0))
+    for lack, cut in zip(lacks, (0.03, CUT)):  # the gap under a handle: only the few photos that look through it tell. Nobody measures a surface there
+        at = np.flatnonzero(lack)
+        lack[at] *= _within(views, thin[at], cut)
+    lacks = lacks.max(0)
     if not lacks.any():
         return False
     more = np.zeros_like(field)
@@ -839,7 +861,9 @@ def _skins(views: list[View], field: np.ndarray, lo, v: float) -> None:
     if not len(at):
         return
     part = label(skin, cube)[0][skin]
-    shut = np.bincount(part, _within(views, lo + (at + 0.5) * v)) > 0.5 * np.bincount(part)
+    count = np.bincount(part)
+    shut = (np.bincount(part, _within(views, lo + (at + 0.5) * v)) > 0.5 * count) | (count < (SPECK * max(on.shape)) ** 2)
+    shut[0] = False  # not a part
     skin[skin] = shut[part]
     log.info("%d holes in walls closed, %d left: photos look through them", shut.sum(), len(shut) - 1 - shut.sum())
     field[binary_dilation(skin, cube)] = 1

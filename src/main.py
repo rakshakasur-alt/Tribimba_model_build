@@ -58,7 +58,7 @@ import params  # noqa: E402
 from params import QUALITY  # noqa: E402
 
 ALGO = 33  # bump when a stage changes its results, so old caches are rebuilt
-MESH_ALGO = 27
+MESH_ALGO = 28
 
 
 def _tty(a) -> bool:
